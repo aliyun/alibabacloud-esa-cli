@@ -1,0 +1,35 @@
+name: Prepare beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Continue the current npm beta or choose a bump from npm latest
+        type: choice
+        required: true
+        default: continue
+        options: [continue, patch, minor, major]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  suggest:
+    name: Suggest beta version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Install locked release dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Calculate and explain the suggestion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: node scripts/release/suggest-beta.mjs "$BUMP"

@@ -10,7 +10,7 @@
 - **产品**：管理阿里云 ESA Functions & Pages 项目的 Node.js CLI，覆盖初始化、本地函数调试、打包上传、版本发布、项目/站点/域名/路由管理。
 - **当前可发布实现**：`bin/enter.cjs` → 编译后的 `dist/index.js`；对应源代码为 `src/index.ts`。两个可执行命令 `esa`、`esa-cli` 指向同一个入口。
 - **技术栈**：TypeScript strict + NodeNext/ESM、yargs、阿里云 SDK/OpenAPI、esbuild、AdmZip、Vitest；终端交互主要使用 `@clack/prompts`，部分路径仍用 inquirer，日志用 Winston/ora/chalk。
-- **运行环境**：`package.json` 要求 Node.js ≥18；CI 构建矩阵为 Node 18/20/22/24 × macOS/Linux/Windows。能安装 CLI 不等于所有平台使用同一个本地边缘运行时。
+- **运行环境**：`package.json` 要求 Node.js ≥18。日常 CI 在 Ubuntu 上覆盖 Node 18/20/22/24，PR 和合并队列按改动补测受影响的桌面平台。Release 在 macOS、Linux、Windows 上分别验证四个 Node 版本。
 - **命名对应**：用户命令是 `project`，代码目录是 `commands/routine`，云端 API 也使用 `Routine`。`deployments list/delete` 实际管理代码版本，不是通用部署任务系统。
 - **工作目录区别**：CLI 仓库根、用户 ESA 项目根、用户 home 是三种不同目录。`getRoot()` 找用户项目配置；`getDirName(import.meta.url)` 找 CLI 自身资源；`os.homedir()` 找用户级配置与运行时。
 - **实现边界**：`v2/` 被 `.gitignore` 与 `tsconfig.json` 排除；本地可能留有脚手架，但不属于当前构建、发布入口。没有已落地的统一 `ApiClient`、`CommandContext` 或 CAC 命令层。
@@ -344,8 +344,8 @@ npm run build
 
 ### 8.4 CI 与代码约定
 
-- `.github/workflows/main.yml`：十二组 OS/Node 18/20/22/24 组合运行安装、lint、测试、build、pack；每组单元测试下限至少 353 项、0 跳过，增加用例时同步提高门槛。另有 npm 本地/全局/exec、Yarn Classic、pnpm 本地/全局、Bun 安装 smoke。
-- `.github/workflows/main.yml` 调用 reusable `compat.yml`，最终 `CI Gate` 必须依赖所有必需 job 成功；监听 push、PR、merge_group，也可供 Release 调用。两份 workflow 的 `workflow_call` 输入 `disable-cache` 均为 boolean，默认 `false`；main 将其传给 compat。普通 CI 的 contract/E2E 保留 npm 缓存，Release 传 `true` 关闭缓存；`install-smoke` 始终向共享安装 action 传 `cache-enabled: 'false'`，验证关闭缓存的安装路径。
+- `.github/workflows/main.yml` 对所有目标分支的 PR、`merge_group` 及 `master` push 运行 Ubuntu 基础检查。Node 18/20/22/24 分别构建并运行单元测试（每组至少 353 项、0 跳过），另有 npm、Yarn Classic、pnpm 和 Bun 安装验证。PR 与合并队列的平台选择在 reusable `compat.yml` 中完成。共享安装、路径、进程、构建及本地运行时等改动按影响追加 macOS、Windows，各用一个 Node 24 E2E 任务完成构建、单元测试和离线 E2E。
+- `e2e` 直接依赖平台选择任务 `platforms`。若平台选择失败，GitHub 会跳过 `e2e`，`Behaviour Gate` 随即失败，并阻断 `CI Gate`。普通 CI 的契约测试与离线 E2E 保留 npm 缓存，`install-smoke` 固定传 `cache-enabled: 'false'`。Release 传 `disable-cache: true` 和 `full-matrix: true`，完整验证 3 系统 × 4 个 Node 版本。下列三系统离线 E2E 矩阵是 Release 的覆盖范围。
 - `.github/workflows/compat.yml`：仅通过 workflow_call 调用。contract 保持 Ubuntu + Node 24，至少 264 项、0 跳过；离线 E2E 在 Ubuntu/macOS/Windows × Node 24 构建后分别执行同一套 16 项测试、0 跳过，矩阵 `fail-fast: false`，报告 artifact 按 OS 区分。`Behaviour Gate` 通过 `needs: [contract, e2e]` 汇总整个矩阵，任一系统失败、取消或跳过都阻断门禁。
 - 三种系统执行相同的离线 E2E，验证配置、登录/登出、env/secret 和交互；真实云权限、持久化与部署效果由发布阶段验收。当前没有主动 Windows ACL 加固，不代表凭据访问控制已经验证。各系统的远端结果以对应提交的 Actions 记录为准。
 - `.github/workflows/release.yml`：唯一的手动发布入口，选择 `release/<完整版本>`、准确 SHA 与 `beta`/`stable`/`hotfix` 类型。beta/stable 候选必须已在 master 历史中；hotfix 从 npm 当前 latest 正式版的可证明 tag 派生，允许独立于 master，发布后通过 PR 合回 master。三类都重跑完整 CI → 安装最终 tarball → `esa-integration` 审批与真实 staging/API 测试 → `npm-release` 审批 → OIDC 发布同一包、tag 和 GitHub Release。需按[开发与发布指南](DEVELOPMENT_AND_RELEASE.md)操作，并按[配置手册](GITHUB_SETUP_AND_RELEASE.md)完成远端验收。

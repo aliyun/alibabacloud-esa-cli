@@ -2,12 +2,16 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [master]
   pull_request:
     branches: ['**']
   merge_group:
   workflow_call:
     inputs:
+      full-matrix:
+        description: Verify all supported platforms and Node versions
+        type: boolean
+        default: true
       disable-cache:
         description: Disable dependency caching when called by the release workflow
         required: false
@@ -28,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(inputs.full-matrix == true && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
         node-version: [18.x, 20.x, 22.x, 24.x]
     steps:
       - name: Checkout code
@@ -157,6 +161,7 @@ jobs:
   behaviour:
     uses: ./.github/workflows/compat.yml
     with:
+      full-matrix: ${{ inputs.full-matrix == true }}
       disable-cache: ${{ inputs.disable-cache == true }}
 
   ci-gate:

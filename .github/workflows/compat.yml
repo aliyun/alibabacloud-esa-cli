@@ -3,6 +3,10 @@ name: CLI Behaviour Tests
 on:
   workflow_call:
     inputs:
+      full-matrix:
+        description: Run offline E2E on every supported platform
+        type: boolean
+        default: true
       disable-cache:
         description: Disable dependency caching when called by the release workflow
         required: false
@@ -13,6 +17,61 @@ permissions:
   contents: read
 
 jobs:
+  platforms:
+    name: Select test platforms
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.select.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !inputs.full-matrix && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        name: Select platforms for this change
+        shell: bash
+        env:
+          FULL_MATRIX: ${{ inputs.full-matrix }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          macos=false
+          windows=false
+          if [[ "$FULL_MATRIX" == true ]]; then
+            macos=true
+            windows=true
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            # Count both paths of a rename and preserve spaces and newlines in filenames.
+            git diff --no-renames --name-only -z "${BASE_SHA:?}...${HEAD_SHA:?}" > "$RUNNER_TEMP/ci-paths"
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                src/commands/dev/ew2/*|src/utils/installEw2.ts|src/utils/install/*.sh|src/utils/fileMd5.ts)
+                  macos=true ;;
+                src/commands/dev/mockWorker/*|src/utils/install/*.ps1|src/utils/download.ts|tests/utils/download.integration.test.ts)
+                  windows=true ;;
+                bin/*|package.json|package-lock.json|tsconfig.json|copy.cjs|genLocale.cjs|\
+                .github/actions/setup-and-install/*|\
+                src/commands/build*|src/commands/commit/*|src/commands/config.ts|src/commands/dev/*|\
+                src/commands/init/*|src/commands/utils.ts|src/libs/git/*|src/libs/logger.ts|\
+                src/utils/checkOS.ts|src/utils/checkDevPort.ts|src/utils/checkVersion.ts|\
+                src/utils/checkAssetsExist.ts|src/utils/checkEntryFileExist.ts|\
+                src/utils/command.ts|src/utils/compress.ts|src/utils/credentials.ts|src/utils/fileUtils/*|\
+                src/utils/installDeno.ts|src/utils/openInBrowser.ts|\
+                tests/commands/build*|tests/commands/commit/*|tests/commands/dev/*|tests/commands/init/*|tests/commands/utils*.test.ts|\
+                tests/e2e/*|tests/support/*|tests/utils/basic.test.ts|tests/utils/checkAssetsExist.test.ts|tests/utils/fileUtils/*|\
+                tests/setupTest.ts|vitest.config.js|vitest.e2e.v1.config.ts)
+                  macos=true
+                  windows=true ;;
+              esac
+            done < "$RUNNER_TEMP/ci-paths"
+          fi
+          os=$(jq -cn --argjson mac "$macos" --argjson win "$windows" \
+            '["ubuntu-latest"] + (if $mac then ["macos-latest"] else [] end) + (if $win then ["windows-latest"] else [] end)')
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+          echo "Selected test platforms: $os" >> "$GITHUB_STEP_SUMMARY"
+
   contract:
     name: Contract tests
     runs-on: ubuntu-latest
@@ -37,12 +96,13 @@ jobs:
 
   e2e:
     name: Offline E2E (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    needs: platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.platforms.outputs.os) }}
         node-version: [24.x]
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +111,12 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
       - run: npm run build
+      - name: Run platform unit tests on the same runner
+        if: ${{ !inputs.full-matrix && matrix.os != 'ubuntu-latest' }}
+        shell: bash
+        run: |
+          npm run test:ci -- --reporter=default --reporter=json --outputFile=reports/unit.json
+          node scripts/release/check-test-report.mjs reports/unit.json 353
       - name: Run offline E2E with local API fixtures
         run: npx vitest run --config vitest.e2e.v1.config.ts --reporter=default --reporter=json --outputFile=reports/e2e.json
       - name: Reject skipped or missing E2E tests

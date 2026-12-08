@@ -81,6 +81,7 @@ jobs:
     needs: candidate
     uses: ./.github/workflows/main.yml
     with:
+      full-matrix: true
       disable-cache: true
 
   package:

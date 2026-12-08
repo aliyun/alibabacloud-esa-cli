@@ -344,8 +344,9 @@ npm run build
 
 ### 8.4 CI 与代码约定
 
-- `.github/workflows/main.yml` 对所有目标分支的 PR、`merge_group` 及 `master` push 运行 Ubuntu 基础检查。Node 18/20/22/24 分别构建并运行单元测试（每组至少 353 项、0 跳过），另有 npm、Yarn Classic、pnpm 和 Bun 安装验证。PR 与合并队列的平台选择在 reusable `compat.yml` 中完成。共享安装、路径、进程、构建及本地运行时等改动按影响追加 macOS、Windows，各用一个 Node 24 E2E 任务完成构建、单元测试和离线 E2E。
-- `e2e` 直接依赖平台选择任务 `platforms`。若平台选择失败，GitHub 会跳过 `e2e`，`Behaviour Gate` 随即失败，并阻断 `CI Gate`。普通 CI 的契约测试与离线 E2E 保留 npm 缓存，`install-smoke` 固定传 `cache-enabled: 'false'`。Release 传 `disable-cache: true` 和 `full-matrix: true`，完整验证 3 系统 × 4 个 Node 版本。下列三系统离线 E2E 矩阵是 Release 的覆盖范围。
+- `.github/workflows/main.yml` 中的 `CI Gate` 在同一台 Ubuntu runner 上依次验证 Node 18、20、22、24，每个版本构建并运行单元测试（至少 353 项、0 跳过）。同一任务还执行 npm、Yarn Classic、pnpm 和 Bun 安装验证，以及 Node 24 契约测试和离线 E2E。普通 PR 和 `master` push 都执行这组检查。
+- 改动不超过 3,000 个文件的 PR 命中平台相关路径时，`.github/workflows/pr-platforms.yml` 在独立 Ubuntu 任务中选出受影响的 macOS、Windows，各用一个 Node 24 任务完成构建、单元测试和离线 E2E。主 `CI Gate` 使用同一个 `select-platforms` action 计算预期平台，并通过只读 Actions API 核对同一 PR、同一合并提交上每个预期平台的结果。改动超过 3,000 个文件的 PR 和所有 `merge_group` 都由主工作流读取完整 Git 差异，直接调度并检查选中的平台。
+- Release 仍以完整的 3 系统 × 4 个 Node 版本矩阵验证构建和单元测试，并执行安装验证、Ubuntu 契约和三个系统的离线 E2E。普通 CI 的契约测试与离线 E2E 保留 npm 缓存，安装验证固定使用 `cache-enabled: 'false'`，Release 关闭缓存。下列行为测试矩阵用于 Release。
 - `.github/workflows/compat.yml`：仅通过 workflow_call 调用。contract 保持 Ubuntu + Node 24，至少 264 项、0 跳过；离线 E2E 在 Ubuntu/macOS/Windows × Node 24 构建后分别执行同一套 16 项测试、0 跳过，矩阵 `fail-fast: false`，报告 artifact 按 OS 区分。`Behaviour Gate` 通过 `needs: [contract, e2e]` 汇总整个矩阵，任一系统失败、取消或跳过都阻断门禁。
 - 三种系统执行相同的离线 E2E，验证配置、登录/登出、env/secret 和交互；真实云权限、持久化与部署效果由发布阶段验收。当前没有主动 Windows ACL 加固，不代表凭据访问控制已经验证。各系统的远端结果以对应提交的 Actions 记录为准。
 - `.github/workflows/release.yml`：唯一的手动发布入口，选择 `release/<完整版本>`、准确 SHA 与 `beta`/`stable`/`hotfix` 类型。beta/stable 候选必须已在 master 历史中；hotfix 从 npm 当前 latest 正式版的可证明 tag 派生，允许独立于 master，发布后通过 PR 合回 master。三类都重跑完整 CI → 安装最终 tarball → `esa-integration` 审批与真实 staging/API 测试 → `npm-release` 审批 → OIDC 发布同一包、tag 和 GitHub Release。需按[开发与发布指南](DEVELOPMENT_AND_RELEASE.md)操作，并按[配置手册](GITHUB_SETUP_AND_RELEASE.md)完成远端验收。

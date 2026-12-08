@@ -79,6 +79,9 @@ jobs:
 
   verify:
     needs: candidate
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/main.yml
     with:
       full-matrix: true

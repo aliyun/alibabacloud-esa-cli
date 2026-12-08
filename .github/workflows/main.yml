@@ -27,155 +27,161 @@ permissions:
 
 jobs:
   build:
+    if: inputs.full-matrix == true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.full-matrix == true && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: [18.x, 20.x, 22.x, 24.x]
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/check-node
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run lint
-        run: npm run lint
-
-      - name: Run tests
-        run: npm run test:ci -- --reporter=default --reporter=json --outputFile=reports/unit.json
-
-      - name: Reject skipped or missing unit tests
-        run: node scripts/release/check-test-report.mjs reports/unit.json 353
-
-      - name: Validate release tooling
-        run: npm run test:release-tools
-
-      - name: Build project
-        run: npm run build
-
-      - name: Package CLI
-        run: npm pack
-
   install-smoke:
     name: Install smoke tests
+    if: inputs.full-matrix == true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install dependencies without caching on Node.js 22.x
-        uses: ./.github/actions/setup-and-install
-        with:
-          node-version: 22.x
-          cache-enabled: 'false'
-
-      - name: Setup package managers
-        run: |
-          npm install --global yarn@1.22.22 pnpm@11.7.0
-          yarn --version
-          pnpm --version
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.11
-
-      - name: Build package tarball
-        run: |
-          npm run build
-          mkdir -p "$RUNNER_TEMP/esa-pack" "$RUNNER_TEMP/esa-cli-home"
-          npm pack --pack-destination "$RUNNER_TEMP/esa-pack"
-          TARBALL="$(find "$RUNNER_TEMP/esa-pack" -name 'esa-cli-*.tgz' -print -quit)"
-          test -n "$TARBALL"
-          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
-
-      - name: Smoke test npm local install
-        run: |
-          TEST_DIR="$RUNNER_TEMP/install-smoke/npm-local"
-          mkdir -p "$TEST_DIR"
-          cd "$TEST_DIR"
-          npm init -y
-          npm install "$TARBALL"
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa --version
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa-cli --version
-
-      - name: Smoke test npm global install
-        run: |
-          PREFIX="$RUNNER_TEMP/install-smoke/npm-global"
-          npm install --global --prefix "$PREFIX" "$TARBALL"
-          HOME="$RUNNER_TEMP/esa-cli-home" "$PREFIX/bin/esa" --version
-          HOME="$RUNNER_TEMP/esa-cli-home" "$PREFIX/bin/esa-cli" --version
-
-      - name: Smoke test npm exec
-        run: |
-          HOME="$RUNNER_TEMP/esa-cli-home" npm exec --yes --package "$TARBALL" -- esa --version
-
-      - name: Smoke test yarn classic install
-        run: |
-          TEST_DIR="$RUNNER_TEMP/install-smoke/yarn-local"
-          mkdir -p "$TEST_DIR"
-          cd "$TEST_DIR"
-          yarn init -y
-          yarn add "file:$TARBALL" --cache-folder "$RUNNER_TEMP/yarn-cache" --non-interactive
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa --version
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa-cli --version
-
-      - name: Smoke test pnpm local install
-        run: |
-          TEST_DIR="$RUNNER_TEMP/install-smoke/pnpm-local"
-          mkdir -p "$TEST_DIR"
-          cd "$TEST_DIR"
-          npm init -y
-          pnpm add "$TARBALL" --store-dir "$RUNNER_TEMP/pnpm-store" --allow-build=esbuild --allow-build=@alicloud/openapi-core
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa --version
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa-cli --version
-
-      - name: Smoke test pnpm global install
-        run: |
-          export PNPM_HOME="$RUNNER_TEMP/install-smoke/pnpm-home"
-          mkdir -p "$PNPM_HOME/bin"
-          export PATH="$PNPM_HOME/bin:$PATH"
-          pnpm add --global "$TARBALL" --global-dir "$RUNNER_TEMP/install-smoke/pnpm-global" --store-dir "$RUNNER_TEMP/pnpm-store" --allow-build=esbuild --allow-build=@alicloud/openapi-core
-          HOME="$RUNNER_TEMP/esa-cli-home" "$PNPM_HOME/bin/esa" --version
-          HOME="$RUNNER_TEMP/esa-cli-home" "$PNPM_HOME/bin/esa-cli" --version
-
-      - name: Smoke test bun install
-        run: |
-          TEST_DIR="$RUNNER_TEMP/install-smoke/bun-local"
-          mkdir -p "$TEST_DIR"
-          cd "$TEST_DIR"
-          bun init -y
-          bun add "$TARBALL" --cache-dir "$RUNNER_TEMP/bun-cache"
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa --version
-          HOME="$RUNNER_TEMP/esa-cli-home" ./node_modules/.bin/esa-cli --version
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-smoke
 
   behaviour:
+    if: inputs.full-matrix == true
     uses: ./.github/workflows/compat.yml
     with:
-      full-matrix: ${{ inputs.full-matrix == true }}
+      full-matrix: true
       disable-cache: ${{ inputs.disable-cache == true }}
+
+  # Merge groups and large PRs need the complete Git diff regardless of
+  # GitHub's workflow-level path filtering. Ordinary PRs skip these two jobs.
+  select-platforms:
+    if: ${{ inputs.full-matrix != true && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.changed_files > 3000)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.select.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        uses: ./.github/actions/select-platforms
+        with:
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          head: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+
+  platforms:
+    name: Platform (${{ matrix.os }})
+    needs: select-platforms
+    if: needs.select-platforms.outputs.desktop != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.select-platforms.outputs.desktop) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/offline-tests
+        with:
+          suite: e2e
+          platform-unit: 'true'
+          cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
 
   ci-gate:
     name: CI Gate
-    if: always()
-    needs: [build, install-smoke, behaviour]
+    if: ${{ always() }}
+    needs: [build, install-smoke, behaviour, select-platforms, platforms]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
-          node-version: 24.x
-      - name: Require every mandatory job to succeed
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files <= 3000 && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Verify full release matrix
+        if: inputs.full-matrix == true
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: node scripts/release/check-jobs.mjs build install-smoke behaviour
+
+      - name: Verify selected platforms for large PRs and merge groups
+        if: ${{ inputs.full-matrix != true && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.changed_files > 3000)) }}
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          PLATFORMS: ${{ needs.select-platforms.outputs.desktop }}
+        run: |
+          node scripts/release/check-jobs.mjs select-platforms
+          if [[ "$PLATFORMS" != '[]' ]]; then
+            node scripts/release/check-jobs.mjs platforms
+          fi
+
+      - name: Identify additional PR platforms
+        id: select
+        if: ${{ inputs.full-matrix != true && github.event_name == 'pull_request' && github.event.pull_request.changed_files <= 3000 }}
+        uses: ./.github/actions/select-platforms
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
+
+      - name: Check CLI on Node.js 18
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/check-node
+        with:
+          node-version: 18.x
+
+      - name: Check CLI on Node.js 20
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/check-node
+        with:
+          node-version: 20.x
+
+      - name: Check CLI on Node.js 22
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/check-node
+        with:
+          node-version: 22.x
+
+      - name: Check CLI on Node.js 24
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/check-node
+        with:
+          node-version: 24.x
+
+      - name: Verify package-manager installs on Node.js 22
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/install-smoke
+
+      - name: Run offline contract tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/offline-tests
+        with:
+          suite: contract
+          cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
+
+      - name: Run offline Linux E2E
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && inputs.full-matrix != true }}
+        uses: ./.github/actions/offline-tests
+        with:
+          suite: e2e
+          cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
+
+      - name: Require the selected desktop checks on this PR revision
+        if: steps.select.outcome == 'success' && steps.select.outputs.desktop != '[]'
+        env:
+          EXPECTED_PLATFORMS: ${{ steps.select.outputs.desktop }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/wait-platform-checks.mjs

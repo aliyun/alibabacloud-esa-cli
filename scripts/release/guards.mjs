@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import semver from 'semver';
 export { assertSuccessfulJobs } from './check-jobs.mjs';
 
+export const releaseNotesPath = (version) => `docs/releases/${version}.md`;
 export const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const releaseVersion =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/;
@@ -198,7 +199,7 @@ export async function verifyCandidateSource(candidate, { git, readSource }) {
       'package.json',
       'package-lock.json',
       'CHANGELOG.md',
-      `doc/releases/${candidate.version}.md`
+      releaseNotesPath(candidate.version)
     ]);
     const changed = git(['diff', '--name-only', '-z', sourceSha, candidate.sha])
       .split('\0')

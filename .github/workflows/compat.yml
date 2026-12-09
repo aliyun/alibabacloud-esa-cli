@@ -3,6 +3,10 @@ name: CLI Behaviour Tests
 on:
   workflow_call:
     inputs:
+      full-matrix:
+        description: Run offline E2E on every supported platform
+        type: boolean
+        default: true
       disable-cache:
         description: Disable dependency caching when called by the release workflow
         required: false
@@ -13,55 +17,60 @@ permissions:
   contents: read
 
 jobs:
+  platforms:
+    name: Select test platforms
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.select.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !inputs.full-matrix && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: desktop
+        if: ${{ !inputs.full-matrix && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        uses: ./.github/actions/select-platforms
+        with:
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          head: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+      - id: select
+        shell: bash
+        env:
+          DESKTOP: ${{ inputs.full-matrix && '["macos-latest","windows-latest"]' || steps.desktop.outputs.desktop || '[]' }}
+        run: |
+          os=$(jq -cn --argjson desktop "$DESKTOP" '["ubuntu-latest"] + $desktop')
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+          echo "Selected test platforms: $os" >> "$GITHUB_STEP_SUMMARY"
+
   contract:
     name: Contract tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-and-install
+      - uses: ./.github/actions/offline-tests
         with:
+          suite: contract
           cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
-      - run: npm run build
-      - name: Run offline contract tests
-        run: npx vitest run --config vitest.compat.config.ts --reporter=default --reporter=json --outputFile=reports/contract.json
-      - name: Reject skipped or missing contract tests
-        run: node scripts/release/check-test-report.mjs reports/contract.json 264
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: contract-test-report
-          path: reports/contract.json
-          if-no-files-found: error
 
   e2e:
-    name: Offline E2E (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    name: Offline E2E (${{ matrix.os }}, Node 24.x)
+    needs: platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        node-version: [24.x]
+        os: ${{ fromJSON(needs.platforms.outputs.os) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-and-install
+      - uses: ./.github/actions/offline-tests
         with:
-          node-version: ${{ matrix.node-version }}
+          suite: e2e
           cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
-      - run: npm run build
-      - name: Run offline E2E with local API fixtures
-        run: npx vitest run --config vitest.e2e.v1.config.ts --reporter=default --reporter=json --outputFile=reports/e2e.json
-      - name: Reject skipped or missing E2E tests
-        run: node scripts/release/check-test-report.mjs reports/e2e.json 16
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-test-report-${{ matrix.os }}
-          path: reports/e2e.json
-          if-no-files-found: error
+          platform-unit: ${{ !inputs.full-matrix && matrix.os != 'ubuntu-latest' && 'true' || 'false' }}
 
   behaviour-gate:
     name: Behaviour Gate

@@ -1,0 +1,101 @@
+name: Install smoke tests
+description: Build the CLI tarball and verify installation with npm, Yarn, pnpm and Bun on Linux.
+
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies without caching on Node.js 22.x
+      uses: ./.github/actions/setup-and-install
+      with:
+        node-version: 22.x
+        cache-enabled: 'false'
+
+    - name: Set up package managers in a fresh smoke directory
+      shell: bash
+      run: |
+        smoke_dir="$(mktemp -d "$RUNNER_TEMP/esa-install-smoke.XXXXXXXX")"
+        mkdir -p "$smoke_dir/home" "$smoke_dir/npm-exec"
+        npm install --global --prefix "$smoke_dir/tools" yarn@1.22.22 pnpm@11.7.0
+        "$smoke_dir/tools/bin/yarn" --version
+        "$smoke_dir/tools/bin/pnpm" --version
+        echo "$smoke_dir/tools/bin" >> "$GITHUB_PATH"
+        echo "ESA_INSTALL_SMOKE_DIR=$smoke_dir" >> "$GITHUB_ENV"
+
+    - name: Set up Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.3.11
+
+    - name: Build package tarball
+      shell: bash
+      run: |
+        npm run build
+        npm pack --pack-destination "$ESA_INSTALL_SMOKE_DIR"
+        version="$(node -p 'require("./package.json").version')"
+        tarball="$ESA_INSTALL_SMOKE_DIR/esa-cli-$version.tgz"
+        test -s "$tarball"
+        echo "ESA_INSTALL_SMOKE_TARBALL=$tarball" >> "$GITHUB_ENV"
+
+    - name: Smoke test npm local install
+      shell: bash
+      run: |
+        mkdir "$ESA_INSTALL_SMOKE_DIR/npm-local"
+        cd "$ESA_INSTALL_SMOKE_DIR/npm-local"
+        npm init -y
+        npm install "$ESA_INSTALL_SMOKE_TARBALL"
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa --version
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa-cli --version
+
+    - name: Smoke test npm global install
+      shell: bash
+      run: |
+        prefix="$ESA_INSTALL_SMOKE_DIR/npm-global"
+        npm install --global --prefix "$prefix" "$ESA_INSTALL_SMOKE_TARBALL"
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" "$prefix/bin/esa" --version
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" "$prefix/bin/esa-cli" --version
+
+    - name: Smoke test npm exec
+      shell: bash
+      run: |
+        cd "$ESA_INSTALL_SMOKE_DIR/npm-exec"
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" npm exec --yes --package "$ESA_INSTALL_SMOKE_TARBALL" -- esa --version
+
+    - name: Smoke test Yarn Classic install
+      shell: bash
+      run: |
+        mkdir "$ESA_INSTALL_SMOKE_DIR/yarn-local"
+        cd "$ESA_INSTALL_SMOKE_DIR/yarn-local"
+        yarn init -y
+        yarn add "file:$ESA_INSTALL_SMOKE_TARBALL" --cache-folder "$ESA_INSTALL_SMOKE_DIR/yarn-cache" --non-interactive
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa --version
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa-cli --version
+
+    - name: Smoke test pnpm local install
+      shell: bash
+      run: |
+        mkdir "$ESA_INSTALL_SMOKE_DIR/pnpm-local"
+        cd "$ESA_INSTALL_SMOKE_DIR/pnpm-local"
+        npm init -y
+        pnpm add "$ESA_INSTALL_SMOKE_TARBALL" --store-dir "$ESA_INSTALL_SMOKE_DIR/pnpm-store" --allow-build=esbuild --allow-build=@alicloud/openapi-core
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa --version
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa-cli --version
+
+    - name: Smoke test pnpm global install
+      shell: bash
+      run: |
+        export PNPM_HOME="$ESA_INSTALL_SMOKE_DIR/pnpm-home"
+        mkdir -p "$PNPM_HOME/bin"
+        export PATH="$PNPM_HOME/bin:$PATH"
+        pnpm add --global "$ESA_INSTALL_SMOKE_TARBALL" --global-dir "$ESA_INSTALL_SMOKE_DIR/pnpm-global" --store-dir "$ESA_INSTALL_SMOKE_DIR/pnpm-store" --allow-build=esbuild --allow-build=@alicloud/openapi-core
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" "$PNPM_HOME/bin/esa" --version
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" "$PNPM_HOME/bin/esa-cli" --version
+
+    - name: Smoke test Bun install
+      shell: bash
+      run: |
+        mkdir "$ESA_INSTALL_SMOKE_DIR/bun-local"
+        cd "$ESA_INSTALL_SMOKE_DIR/bun-local"
+        bun init -y
+        bun add "$ESA_INSTALL_SMOKE_TARBALL" --cache-dir "$ESA_INSTALL_SMOKE_DIR/bun-cache"
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa --version
+        HOME="$ESA_INSTALL_SMOKE_DIR/home" ./node_modules/.bin/esa-cli --version

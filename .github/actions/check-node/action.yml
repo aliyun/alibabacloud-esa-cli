@@ -1,0 +1,51 @@
+name: Check CLI on Node.js
+description: Install, lint, test, build, and pack the CLI with the selected Node.js version.
+inputs:
+  node-version:
+    description: Node.js version to install.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Lint
+      shell: bash
+      run: npm run lint
+
+    - name: Select result directory
+      id: results
+      shell: bash
+      run: |
+        directory="reports/node-$(node -p 'process.versions.node')"
+        mkdir -p "$directory"
+        echo "directory=$directory" >> "$GITHUB_OUTPUT"
+
+    - name: Run unit tests with coverage and check test count
+      shell: bash
+      env:
+        RESULTS_DIR: ${{ steps.results.outputs.directory }}
+      run: |
+        npm run test:ci -- --coverage.reportsDirectory="$RESULTS_DIR/coverage" --reporter=default --reporter=json --outputFile="$RESULTS_DIR/unit.json"
+        node scripts/release/check-test-report.mjs "$RESULTS_DIR/unit.json" 353
+
+    - name: Test release tools
+      shell: bash
+      run: npm run test:release-tools
+
+    - name: Build
+      shell: bash
+      run: npm run build
+
+    - name: Pack
+      shell: bash
+      env:
+        RESULTS_DIR: ${{ steps.results.outputs.directory }}
+      run: npm pack --pack-destination "$RESULTS_DIR"

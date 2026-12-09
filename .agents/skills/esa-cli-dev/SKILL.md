@@ -7,7 +7,7 @@ description: 在 aliyun/alibabacloud-esa-cli 做日常协作开发。用 Git 建
 
 按用户指定的终点执行。只查状态就只读，只建本地分支就停在建分支后，只推送就核对远端提交后停止。开发请求不自动推送。明确要求提 PR 时，可提交并推送范围清楚的本次改动，遵守用户对提交、推送或等待的限制。只要 PR 草稿文字时在对话中给出，明确要在 GitHub 建 Draft PR 时才加 `--draft`。不使用 `gh pr create --dry-run` 来模拟，它仍可能推送。
 
-普通 PR 面向 `aliyun/alibabacloud-esa-cli` 的 `master`。不直接推送 master，不操作 `prepare/`、`release/`、版本热修分支或标签，不合并 PR、不发布。遵循仓库的 [贡献指南](../../../CONTRIBUTING.md)、[开发指南](../../../doc/DEVELOPMENT_AND_RELEASE.md) 和当前工作流。以下变量按实际情况赋值，逐步核对输出后再继续。
+普通 PR 面向 `aliyun/alibabacloud-esa-cli` 的 `master`。不直接推送 master，不操作 `prepare/`、`release/`、版本热修分支或标签，不合并 PR、不发布。遵循仓库的 [贡献指南](../../../CONTRIBUTING.md) 和当前工作流。以下变量按实际情况赋值，逐步核对输出后再继续。
 
 ## 1. 确定仓库、账号和目标
 

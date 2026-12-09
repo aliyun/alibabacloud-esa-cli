@@ -4,6 +4,7 @@ import {
   validateCandidate,
   verifyCandidateSource,
   publishedSource,
+  releaseNotesPath,
   parseReleaseVersion
 } from './guards.mjs';
 
@@ -17,7 +18,7 @@ const candidate = await verifyCandidateSource(
     expectedSha: process.env.RELEASE_SHA,
     pkg: JSON.parse(readFileSync('package.json', 'utf8')),
     lock: JSON.parse(readFileSync('package-lock.json', 'utf8')),
-    notes: readFileSync(`doc/releases/${version}.md`, 'utf8'),
+    notes: readFileSync(releaseNotesPath(version), 'utf8'),
     releaseType: process.env.RELEASE_TYPE,
     sourceVersion: process.env.RELEASE_SOURCE_VERSION ?? '',
     reason: process.env.RELEASE_REASON ?? ''

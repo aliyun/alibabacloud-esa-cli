@@ -2,7 +2,7 @@
 
 欢迎为 ESA CLI 提交缺陷修复、功能改进、测试和文档。本文说明从 fork 仓库到提交 Pull Request（PR）的完整流程。项目代码采用 [MIT 许可证](./LICENSE)。
 
-拥有上游仓库写入权限的开发者，请参阅[开发与发布指南](./doc/DEVELOPMENT_AND_RELEASE.md)。团队采用 PR 审查和 CI 验证。GitHub 对合并或发布强制执行哪些审批，取决于仓库已配置的分支和环境保护规则。
+拥有上游仓库写入权限的开发者可直接在上游仓库创建开发分支，向 `master` 提交 PR。团队采用 PR 审查和 CI 验证。GitHub 对合并或发布强制执行哪些审批，取决于仓库已配置的分支和环境保护规则。
 
 ## 开始之前
 
@@ -59,9 +59,7 @@ node bin/enter.cjs --help --skip-update-check
 | `src/i18n/`                     | 中英文文案                     |
 | `tests/`                        | 单元、契约、端到端及集成测试   |
 | `docs/`                         | 用户命令和配置文档             |
-| `doc/`                          | 项目结构、开发和发布文档       |
-
-需要了解调用关系时，参阅[项目地图](./doc/PROJECT_MAP.md)。
+| `docs/releases/`                | 各版本的发布说明               |
 
 沿用附近代码的组织方式和命名。修复缺陷时，维护现有测试并说明验证方式；修改命令选项、默认值、输出或退出码时，同时检查对应测试和用户文档。临时验证脚本及辅助代码验证后删除，未经明确允许不要作为项目文件保留。新增文案应使用现有国际化方式，并补齐中英文词条。
 
@@ -130,4 +128,4 @@ git merge upstream/master
 
 PR 合并后，维护者和版本负责人确认完整 beta 版本号，才为已合入 master 且通过 CI 的代码准备 beta。常规正式版从已发布并验证的 beta 晋级，紧急热修从当前正式版 tag 起步。三类发布都由 Actions 手动发起，重新运行完整 CI，安装验证最终 tarball，并遵循 `npm-release` 环境已有的审批规则。
 
-合并到 `master` 不代表已发布到 npm。beta 使用 `beta` 通道，正式版和热修使用 `latest`；发布记录见 [GitHub Releases](https://github.com/aliyun/alibabacloud-esa-cli/releases)。贡献者不需要提供真实凭据或执行发布操作。发布失败和遗留草稿的核对、处理及重试由维护者按[开发与发布指南](./doc/DEVELOPMENT_AND_RELEASE.md)执行，不能覆盖已发布版本或移动发布 tag。
+合并到 `master` 不代表已发布到 npm。beta 使用 `beta` 通道，正式版和热修使用 `latest`；发布记录见 [GitHub Releases](https://github.com/aliyun/alibabacloud-esa-cli/releases)。贡献者不需要提供真实凭据或执行发布操作。维护者负责核对失败的发布和遗留草稿，重试时不得覆盖已发布版本或移动发布 tag。

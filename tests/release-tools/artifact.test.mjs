@@ -29,7 +29,7 @@ const betaMetadata = {
 
 function project(version = betaVersion) {
   const cwd = mkdtempSync(join(tmpdir(), 'esa-artifact-test-'));
-  mkdirSync(join(cwd, 'doc', 'releases'), { recursive: true });
+  mkdirSync(join(cwd, 'docs', 'releases'), { recursive: true });
   mkdirSync(join(cwd, 'bin'));
   writeFileSync(join(cwd, 'bin', 'enter.cjs'), `console.log("v${version}");`);
   writeFileSync(
@@ -51,7 +51,7 @@ function project(version = betaVersion) {
     })
   );
   writeFileSync(
-    join(cwd, 'doc', 'releases', `${version}.md`),
+    join(cwd, 'docs', 'releases', `${version}.md`),
     'Verified release changes.'
   );
   return cwd;
@@ -195,7 +195,7 @@ test('regular stable promotion rejects changed code, dependency settings and sta
       writeFileSync(join(cwd, file), JSON.stringify(data));
     }
     writeFileSync(
-      join(cwd, 'doc/releases/1.2.3.md'),
+      join(cwd, 'docs/releases/1.2.3.md'),
       'Promote the tested beta.'
     );
     const stableSha = commit('stable metadata');
@@ -218,6 +218,13 @@ test('regular stable promotion rejects changed code, dependency settings and sta
       }),
       /current beta/
     );
+    writeFileSync(join(cwd, 'docs/releases/1.2.2.md'), 'Unrelated release');
+    const otherNotes = commit('edit notes for a different version');
+    await assert.rejects(
+      verifyCandidateSource(candidate(otherNotes), deps),
+      /another beta/
+    );
+    git(['rm', 'docs/releases/1.2.2.md']);
     const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'));
     pkg.dependencies = { changed: '1.0.0' };
     writeFileSync(join(cwd, 'package.json'), JSON.stringify(pkg));

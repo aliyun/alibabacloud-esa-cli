@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
-import { digest, releaseMetadataFromEnv } from './guards.mjs';
+import { digest, releaseMetadataFromEnv, releaseNotesPath } from './guards.mjs';
 
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const metadata = releaseMetadataFromEnv();
@@ -41,8 +41,5 @@ writeFileSync(
     2
   ) + '\n'
 );
-copyFileSync(
-  `doc/releases/${version}.md`,
-  'release-artifacts/release-notes.md'
-);
+copyFileSync(releaseNotesPath(version), 'release-artifacts/release-notes.md');
 console.log(`Packed ${pack.filename} from ${sha}`);

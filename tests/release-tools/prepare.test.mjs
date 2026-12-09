@@ -155,8 +155,9 @@ test('version preparation updates both manifests without running package scripts
     assert.equal(lock.version, '1.2.4');
     assert.equal(lock.packages[''].version, '1.2.4');
     assert.ok(
-      readFileSync(join(cwd, 'doc/releases/1.2.4.md'), 'utf8').includes('TODO')
+      readFileSync(join(cwd, 'docs/releases/1.2.4.md'), 'utf8').includes('TODO')
     );
+    assert.equal(existsSync(join(cwd, 'doc')), false);
     assert.equal(existsSync(join(cwd, '.git')), false);
     assert.throws(() =>
       execFileSync(
@@ -219,7 +220,7 @@ test('version preparation supports beta iterations and stable promotion without 
           .packages[''].version,
         version
       );
-      assert.ok(existsSync(join(cwd, `doc/releases/${version}.md`)));
+      assert.ok(existsSync(join(cwd, `docs/releases/${version}.md`)));
     }
     for (const version of ['1.2.4-beta.11', '1.2.4-rc.1', '1.2.3'])
       assert.throws(() =>

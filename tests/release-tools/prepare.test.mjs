@@ -11,6 +11,116 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compareVersions } from '../../scripts/release/guards.mjs';
+import { suggestBeta } from '../../scripts/release/suggest-beta.mjs';
+
+const registry = {
+  'dist-tags': { latest: '1.0.14', beta: '1.0.15-beta.2' },
+  versions: {
+    '1.0.14': {},
+    '1.0.15-beta.2': {},
+    '1.0.15-beta.9': {},
+    '1.0.15-efc.0': {}
+  }
+};
+
+test('beta suggestions bump from latest or continue the current beta with numeric precedence', () => {
+  for (const [mode, expected] of Object.entries({
+    continue: '1.0.15-beta.10',
+    patch: '1.0.15-beta.10',
+    minor: '1.1.0-beta.1',
+    major: '2.0.0-beta.1'
+  })) {
+    const { version, summary } = suggestBeta(mode, registry, '1.0.14', []);
+    assert.equal(version, expected);
+    assert.ok(summary.includes(expected));
+    if (mode === 'patch') assert.match(summary, /1\.0\.15-beta\.9.*npm/);
+  }
+  const nextMinor = {
+    'dist-tags': { latest: '1.0.14', beta: '1.1.0-beta.0' },
+    versions: { '1.0.14': {}, '1.1.0-beta.0': {} }
+  };
+  assert.equal(
+    suggestBeta('continue', nextMinor, '1.0.14', []).version,
+    '1.1.0-beta.1'
+  );
+  assert.throws(
+    () => suggestBeta('patch', nextMinor, '1.0.14', []),
+    /must be newer/
+  );
+});
+
+test('beta suggestions account for the repository and explain the highest occupied number', () => {
+  for (const source of ['Git tag', 'prepare/release branch', 'PR #17']) {
+    const entries = [{ version: '1.0.15-beta.12', source }];
+    const result = suggestBeta('continue', registry, '1.0.15-beta.11', entries);
+    assert.equal(result.version, '1.0.15-beta.13');
+    assert.ok(result.summary.includes(source));
+    assert.deepEqual(
+      suggestBeta('continue', registry, '1.0.15-beta.11', entries),
+      result
+    );
+  }
+  assert.equal(
+    suggestBeta('patch', registry, '1.0.15-beta.12', []).version,
+    '1.0.15-beta.13'
+  );
+  for (const source of ['Git tag', 'prepare/release branch', 'PR #17'])
+    assert.throws(
+      () =>
+        suggestBeta('patch', registry, '1.0.14', [
+          { version: '1.0.15', source }
+        ]),
+      (error) =>
+        error.message.includes(
+          `Stable target 1.0.15 already exists in ${source}`
+        )
+    );
+  assert.throws(
+    () => suggestBeta('patch', registry, '1.1.0', []),
+    /must be newer/
+  );
+});
+
+test('missing, stale or inconsistent dist-tags cannot silently start a different beta line', () => {
+  const stableOnly = {
+    'dist-tags': { latest: '1.0.14' },
+    versions: { '1.0.14': {} }
+  };
+  assert.equal(
+    suggestBeta('patch', stableOnly, '1.0.14', []).version,
+    '1.0.15-beta.1'
+  );
+  assert.throws(
+    () => suggestBeta('continue', stableOnly, '1.0.14', []),
+    /No active npm beta/
+  );
+  assert.throws(
+    () => suggestBeta('unknown', stableOnly, '1.0.14', []),
+    /Choose continue/
+  );
+  const stale = {
+    ...registry,
+    'dist-tags': { latest: '1.0.15', beta: '1.0.15-beta.2' },
+    versions: { ...registry.versions, '1.0.15': {} }
+  };
+  assert.throws(
+    () => suggestBeta('continue', stale, '1.0.15', []),
+    /No active npm beta/
+  );
+  assert.equal(
+    suggestBeta('patch', stale, '1.0.15', []).version,
+    '1.0.16-beta.1'
+  );
+  for (const tags of [
+    { latest: '1.0.14', beta: '1.0.15-beta.3' },
+    { latest: '1.0.12' }
+  ])
+    assert.throws(
+      () =>
+        suggestBeta('patch', { ...registry, 'dist-tags': tags }, '1.0.14', []),
+      /must point to a published/
+    );
+});
 
 test('version preparation updates both manifests without running package scripts or creating tags', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'esa-prepare-test-'));

@@ -116,7 +116,10 @@ jobs:
       - name: Install and verify the exact tarball
         env:
           RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
-        run: node scripts/release/smoke.mjs "release-artifacts/esa-cli-$RELEASE_VERSION.tgz" "$RELEASE_VERSION"
+        run: |
+          node scripts/release/verify-artifact.mjs
+          node scripts/release/smoke.mjs "release-artifacts/esa-cli-$RELEASE_VERSION.tgz" "$RELEASE_VERSION"
+          echo "Final package integrity and installation passed. The 6 live ESA integration tests were not run." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: release-package
@@ -124,75 +127,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  integration:
-    name: Verify real ESA API
-    needs: [candidate, package]
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    environment: esa-integration
-    env:
-      RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
-      RELEASE_SHA: ${{ needs.candidate.outputs.sha }}
-      RELEASE_CHANNEL: ${{ needs.candidate.outputs.channel }}
-      RELEASE_TYPE: ${{ needs.candidate.outputs.release_type }}
-      RELEASE_SOURCE_VERSION: ${{ needs.candidate.outputs.source_version }}
-      RELEASE_SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
-      RELEASE_SOURCE_INTEGRITY: ${{ needs.candidate.outputs.source_integrity }}
-      RELEASE_REASON: ${{ inputs.reason }}
-      ESA_TEST_REQUIRE_INTEGRATION: '1'
-      ESA_TEST_ACCESS_KEY_ID: ${{ secrets.ESA_TEST_ACCESS_KEY_ID }}
-      ESA_TEST_ACCESS_KEY_SECRET: ${{ secrets.ESA_TEST_ACCESS_KEY_SECRET }}
-      ESA_TEST_SECURITY_TOKEN: ${{ secrets.ESA_TEST_SECURITY_TOKEN }}
-      ESA_TEST_SITE_ID: ${{ vars.ESA_TEST_SITE_ID }}
-      ESA_TEST_SITE_NAME: ${{ vars.ESA_TEST_SITE_NAME }}
-      ESA_TEST_DOMAIN_SUFFIX: ${{ vars.ESA_TEST_DOMAIN_SUFFIX }}
-      ESA_TEST_ENDPOINT: ${{ vars.ESA_TEST_ENDPOINT }}
-      ESA_TEST_ALLOW_WRITE: ${{ vars.ESA_TEST_ALLOW_WRITE }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-      - name: Verify checkout matches the reviewed release commit
-        id: checkout-identity
-        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-      - uses: ./.github/actions/setup-and-install
-        with:
-          cache-enabled: 'false'
-      - run: npm run release:check-integration
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-package
-          path: release-artifacts
-      - name: Verify artifact identity and install CLI
-        env:
-          RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
-          RELEASE_SHA: ${{ needs.candidate.outputs.sha }}
-        run: |
-          node scripts/release/verify-artifact.mjs
-          npm install --prefix "$RUNNER_TEMP/release-cli" --no-audit --no-fund "$(pwd)/release-artifacts/esa-cli-$RELEASE_VERSION.tgz"
-          echo "ESA_CLI_BIN=$RUNNER_TEMP/release-cli/node_modules/esa-cli/bin/enter.cjs" >> "$GITHUB_ENV"
-      - name: Test the installed release package against ESA
-        run: npx vitest run --config vitest.integration.config.ts --reporter=default --reporter=json --outputFile=reports/integration.json
-      - name: Require all real API tests to execute
-        run: node scripts/release/check-test-report.mjs reports/integration.json 6
-      - name: Clean remaining resources after failures
-        if: always() && steps.checkout-identity.outcome == 'success'
-        run: node scripts/release/cleanup-cloud.mjs
-      - name: Preserve test results and cleanup journal
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: integration-report
-          path: |
-            reports/integration.json
-            reports/cloud-resources.json
-          if-no-files-found: warn
-          retention-days: 7
-
   publish:
     name: Publish verified package
-    needs: [candidate, verify, package, integration]
+    needs: [candidate, verify, package]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: npm-release

@@ -1,7 +1,6 @@
 # ESA CLI 项目地图（AI 开发导航）
 
-> 最近核对日期：2026-11-11；本次 CI/发布核对基线：`eb3c8e1` 加当前工作区缓存隔离改动；包版本：`esa-cli@1.0.13`。
-> 本次补充 CI/发布缓存策略与提交 SHA 校验；版本、测试入口、CLI 更新通道、deploy 默认环境与版本绑定及文档导航沿用上次复核。业务调用链来自 2026-09-21 的静态梳理，本次未逐条重新审计；相关实现变化时应回查当前源码。
+> 2026-12-08 更新了第 8 节的测试和发布流程，以 `master@a65770f`（`esa-cli@1.0.14`）为基线。业务调用链沿用 2026-09-21 的梳理，缓存策略与提交 SHA 校验沿用 2026-11-11 的复核。
 > 用途：让 AI 按开发任务定位最小必要上下文，理解真实调用链，并选择验证方法。本文描述当前实现，不把重构提案视为已落地能力；源码变动后应重新核对相关章节。
 > 路径均相对仓库根目录；定位使用“文件 + 符号”，避免依赖易漂移的行号。本文是导航，不替代用户要求或仓库开发约定。
 
@@ -319,12 +318,12 @@ npm run build
 
 ### 8.3 测试层次
 
-| 层次                 | 配置 / 目录                                                 | 单次执行                                          | 前置条件与边界                                                                                   |
-| -------------------- | ----------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| 默认单测与本地库集成 | `vitest.config.js`；`tests/commands`、`utils`、`components` | `npx vitest run` 或 `npm test -- --run`           | 使用 `tests/setupTest.ts` 广泛 mock API/配置；不覆盖真实云端行为                                 |
-| CLI contract         | `vitest.compat.config.ts`；`tests/compat`                   | `npm run test:compat:v1`                          | 先 build；spawn CLI 检查命令、选项、help、退出和配置解析；无真实账号要求                         |
-| 离线 E2E             | `vitest.e2e.v1.config.ts`；`tests/e2e/v1`                   | `npx vitest run --config vitest.e2e.v1.config.ts` | 先 build；真实 CLI 进程连接本地 API fixture，覆盖登录、env/secret 和交互；无需云凭据             |
-| 真实 API 集成        | `vitest.integration.config.ts`；`tests/integration`         | `npm run test:integration:v1`                     | 先 build 或通过 ESA_CLI_BIN 指定安装后的包；完整配置专用账号、站点、测试子域和写入开关；顺序运行 |
+| 层次                 | 配置 / 目录                                                 | 单次执行                                          | 前置条件与边界                                                                                         |
+| -------------------- | ----------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 默认单测与本地库集成 | `vitest.config.js`；`tests/commands`、`utils`、`components` | `npx vitest run` 或 `npm test -- --run`           | 使用 `tests/setupTest.ts` 广泛 mock API/配置；不覆盖真实云端行为                                       |
+| CLI contract         | `vitest.compat.config.ts`；`tests/compat`                   | `npm run test:compat:v1`                          | 先 build；spawn CLI 检查命令、选项、help、退出和配置解析；无真实账号要求                               |
+| 离线 E2E             | `vitest.e2e.v1.config.ts`；`tests/e2e/v1`                   | `npx vitest run --config vitest.e2e.v1.config.ts` | 先 build；真实 CLI 进程连接本地 API fixture，覆盖登录、env/secret 和交互；无需云凭据                   |
+| 独立的真实 API 集成  | `vitest.integration.config.ts`；`tests/integration`         | `npm run test:integration:v1`                     | 6 项，按需单独运行。先 build 或用 ESA_CLI_BIN 指定安装后的包，并配置专用账号、站点、测试子域和写入开关 |
 
 默认配置按目录排除 compat/e2e/integration，**不是按文件名排除**。`tests/commands/commit/prodBuild.integration.test.ts` 和 `tests/utils/download.integration.test.ts` 仍由默认套件运行，分别验证真实 esbuild + Less 和本地 ZIP 解压，不需要 ESA 凭据。
 
@@ -348,9 +347,9 @@ npm run build
 - 改动不超过 3,000 个文件的 PR 命中平台相关路径时，`.github/workflows/pr-platforms.yml` 在独立 Ubuntu 任务中选出受影响的 macOS、Windows，各用一个 Node 24 任务完成构建、单元测试和离线 E2E。主 `CI Gate` 使用同一个 `select-platforms` action 计算预期平台，并通过只读 Actions API 核对同一 PR、同一合并提交上每个预期平台的结果。改动超过 3,000 个文件的 PR 和所有 `merge_group` 都由主工作流读取完整 Git 差异，直接调度并检查选中的平台。
 - Release 仍以完整的 3 系统 × 4 个 Node 版本矩阵验证构建和单元测试，并执行安装验证、Ubuntu 契约和三个系统的离线 E2E。普通 CI 的契约测试与离线 E2E 保留 npm 缓存，安装验证固定使用 `cache-enabled: 'false'`，Release 关闭缓存。下列行为测试矩阵用于 Release。
 - `.github/workflows/compat.yml`：仅通过 workflow_call 调用。contract 保持 Ubuntu + Node 24，至少 264 项、0 跳过；离线 E2E 在 Ubuntu/macOS/Windows × Node 24 构建后分别执行同一套 16 项测试、0 跳过，矩阵 `fail-fast: false`，报告 artifact 按 OS 区分。`Behaviour Gate` 通过 `needs: [contract, e2e]` 汇总整个矩阵，任一系统失败、取消或跳过都阻断门禁。
-- 三种系统执行相同的离线 E2E，验证配置、登录/登出、env/secret 和交互；真实云权限、持久化与部署效果由发布阶段验收。当前没有主动 Windows ACL 加固，不代表凭据访问控制已经验证。各系统的远端结果以对应提交的 Actions 记录为准。
-- `.github/workflows/release.yml`：唯一的手动发布入口，选择 `release/<完整版本>`、准确 SHA 与 `beta`/`stable`/`hotfix` 类型。beta/stable 候选必须已在 master 历史中；hotfix 从 npm 当前 latest 正式版的可证明 tag 派生，允许独立于 master，发布后通过 PR 合回 master。三类都重跑完整 CI → 安装最终 tarball → `esa-integration` 审批与真实 staging/API 测试 → `npm-release` 审批 → OIDC 发布同一包、tag 和 GitHub Release。需按[开发与发布指南](DEVELOPMENT_AND_RELEASE.md)操作，并按[配置手册](GITHUB_SETUP_AND_RELEASE.md)完成远端验收。
-- Release 在 workflow 顶层设置 `cache-mode: none`，由 GitHub 禁止 job token 读取或写入缓存，并限制被调用的 reusable workflows；省略 `cache: npm` 本身不提供此 token 隔离。package/integration/publish 三处 checkout 使用 `${{ github.sha }}`，随后在执行仓库代码前检查实际 HEAD 等于 `RELEASE_SHA`；candidate 已要求完整输入 SHA 等于事件 `GITHUB_SHA`。这保留准确提交和同一 tarball 的验证链；远端审批与发布仍待验收，`RELEASE_ENABLED` 的上线开关不因这些改动自动开启。
+- 三种系统执行相同的离线 E2E，验证配置、登录/登出、env/secret 和交互。真实云权限、持久化和部署效果可通过单独的 ESA 集成套件验证。当前没有主动 Windows ACL 加固，不代表凭据访问控制已经验证。各系统的远端结果以对应提交的 Actions 记录为准。
+- `.github/workflows/release.yml` 是手动发布入口。beta 先与版本负责人确认版本号，再选择 `release/<完整版本>`、准确 SHA 和发布类型。beta/stable 候选必须已在 master 历史中。hotfix 从 npm 当前 latest 正式版的可证明 tag 派生，发布后通过 PR 合回 master。三类都执行候选校验、完整 CI、最终 tarball 安装验证，随后通过 `npm-release` 使用 OIDC 发布同一包、tag 和 GitHub Release。环境已配置的审批规则继续生效。参见[开发与发布指南](DEVELOPMENT_AND_RELEASE.md)和[配置手册](GITHUB_SETUP_AND_RELEASE.md)。
+- Release 在 workflow 顶层设置 `cache-mode: none`，由 GitHub 禁止 job token 读取或写入缓存，并限制被调用的 reusable workflows；省略 `cache: npm` 本身不提供此 token 隔离。package 和 publish 均 checkout `${{ github.sha }}`，随后在执行仓库代码前检查实际 HEAD 等于 `RELEASE_SHA`。candidate 要求完整输入 SHA 等于事件 `GITHUB_SHA` 并检查 `RELEASE_ENABLED=true`。
 - `scripts/release/`：支持 beta 和 beta → stable 的版本准备；校验候选、报告、产物及已发布来源。stable 相对当前 beta 仅允许版本、`CHANGELOG.md` 和本次新版本说明变更；hotfix 仅允许当前 latest 的下一 patch 且必填原因。manifest 绑定通道、发布类型与来源身份；发布重试会拒绝遗留草稿、不同包或 tag 冲突。此目录不随 npm 包发布。
 - `.github/actions/setup-and-install/action.yml`：CI 与发布工作流共用，校验 lockfile 的 resolved 地址均来自 `registry.npmjs.org`，并要求 npm ci 与 npm ls 都成功、失败重试；不能把 lifecycle 失败当成成功。`cache-enabled` 是字符串输入，默认 `'true'`；传 `'false'` 关闭 npm 缓存时，registry、完整性检查与重试仍执行。
 - `.eslintrc.cjs`：单引号、导入分组与排序、未使用变量检查、禁止 React/Ink；`any` 为 warning。`.prettierrc`：单引号、无尾逗号、箭头函数保留括号。

@@ -22,7 +22,7 @@ master 进入 beta 后只合入本轮问题的修复。下一版本的新功能�
 
 ## 2. 搭建开发环境
 
-建议使用 Node.js 24 和 npm。包声明支持 Node.js 18 及以上；CI 检查 Node.js 18、20、22、24 在 Linux、macOS 和 Windows 上的构建与测试。
+建议使用 Node.js 24 和 npm。包声明支持 Node.js 18 及以上。日常 CI 在 Ubuntu 验证 Node.js 18、20、22、24，发布时在 Linux、macOS 和 Windows 上验证这四个版本。
 
 ```bash
 git clone git@github.com:aliyun/alibabacloud-esa-cli.git
@@ -69,7 +69,13 @@ npm run test:e2e
 | `npm run test:compat:v1`     | 已构建 CLI 的命令、参数、帮助及配置契约         |
 | `npm run test:e2e`           | 本地 API 下的登录、env/secret、交互与编辑器流程 |
 
-CI 的单元测试保持 Linux/macOS/Windows × Node.js 18/20/22/24，每组至少执行 353 项且不允许跳过；契约测试固定 Ubuntu + Node.js 24，至少 264 项。离线 E2E 在 `ubuntu-latest`、`macos-latest`、`windows-latest` 的 Node.js 24 上分别执行相同 16 项测试且不允许跳过；矩阵设置 `fail-fast: false`，一个系统失败仍让其他系统完成，全部结果进入 `Behaviour Gate`。
+**任意目标分支的 PR 和合并队列（`merge_group`）** 都在 Ubuntu 上用 Node 18/20/22/24 构建并运行单元测试，同时保留安装验证、Node 24 契约测试和离线 E2E。涉及安装、文件路径、进程、构建或本地运行时的改动，会为受影响的 macOS 或 Windows 各增加一个 Node 24 任务，在同一任务中完成构建、单元测试和离线 E2E。
+
+**`master` push** 运行上述 Ubuntu 检查。普通开发分支 push 不单独启动 CI，提交到已有 PR 的新改动会触发该 PR 的检查。
+
+**beta、stable、hotfix 的 Release** 在 Ubuntu、macOS、Windows 上分别运行 Node 18/20/22/24 的完整构建与单元测试矩阵，并保留安装验证、Ubuntu 契约测试和三个系统的 Node 24 离线 E2E。
+
+例如，单改文档或 CI 编排文件时，PR 的完整检查只需 Ubuntu；修改共享安装 action、CLI 包清单或锁文件时，会同时追加 macOS 和 Windows。各场景沿用相同的报告门槛。每组单元测试至少执行 353 项，契约测试至少 264 项，每个执行离线 E2E 的平台至少 16 项。三类测试均要求零跳过。
 
 三种系统执行相同的离线 E2E，覆盖凭据保存、登录/登出、env/secret 请求和交互等功能。它验证真实 CLI 进程到本地 API 的调用及错误处理。需要验证真实 ESA 的权限、持久化或部署效果时，可单独运行第 7 节的云端测试。当前没有主动加固 Windows ACL，功能测试通过不代表已验证凭据文件的 Windows 访问控制。远端矩阵是否通过，以对应提交的 Actions 结果为准。
 

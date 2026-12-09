@@ -1,0 +1,102 @@
+name: PR platform tests
+run-name: 'PR #${{ github.event.pull_request.number }} platforms ${{ github.sha }}'
+
+on:
+  pull_request:
+    branches: ['**']
+    # Keep this union in sync with .github/actions/select-platforms/action.yml.
+    paths:
+      - 'bin/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'copy.cjs'
+      - 'genLocale.cjs'
+      - '.github/actions/setup-and-install/**'
+      - 'src/commands/build*'
+      - 'src/commands/build*/**'
+      - 'src/commands/commit/**'
+      - 'src/commands/config.ts'
+      - 'src/commands/dev/**'
+      - 'src/commands/init/**'
+      - 'src/commands/utils.ts'
+      - 'src/libs/git/**'
+      - 'src/libs/logger.ts'
+      - 'src/utils/checkOS.ts'
+      - 'src/utils/checkDevPort.ts'
+      - 'src/utils/checkVersion.ts'
+      - 'src/utils/checkAssetsExist.ts'
+      - 'src/utils/checkEntryFileExist.ts'
+      - 'src/utils/command.ts'
+      - 'src/utils/compress.ts'
+      - 'src/utils/credentials.ts'
+      - 'src/utils/download.ts'
+      - 'src/utils/fileMd5.ts'
+      - 'src/utils/fileUtils/**'
+      - 'src/utils/install/**/*.sh'
+      - 'src/utils/install/**/*.ps1'
+      - 'src/utils/installDeno.ts'
+      - 'src/utils/installEw2.ts'
+      - 'src/utils/openInBrowser.ts'
+      - 'tests/commands/build*'
+      - 'tests/commands/build*/**'
+      - 'tests/commands/commit/**'
+      - 'tests/commands/dev/**'
+      - 'tests/commands/init/**'
+      - 'tests/commands/utils*.test.ts'
+      - 'tests/commands/utils*/**/*.test.ts'
+      - 'tests/e2e/**'
+      - 'tests/support/**'
+      - 'tests/utils/basic.test.ts'
+      - 'tests/utils/checkAssetsExist.test.ts'
+      - 'tests/utils/download.integration.test.ts'
+      - 'tests/utils/fileUtils/**'
+      - 'tests/setupTest.ts'
+      - 'vitest.config.js'
+      - 'vitest.e2e.v1.config.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-platforms-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Select desktop platforms
+    # The primary CI workflow handles large diffs locally, outside the PR path-filter limit.
+    if: ${{ github.event.pull_request.changed_files <= 3000 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.platforms.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: platforms
+        uses: ./.github/actions/select-platforms
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
+
+  platform:
+    name: Platform (${{ matrix.os }})
+    needs: select
+    if: ${{ needs.select.outputs.desktop != '[]' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.select.outputs.desktop) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/offline-tests
+        with:
+          suite: e2e
+          platform-unit: 'true'

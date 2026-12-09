@@ -51,7 +51,7 @@
 ### 具体步骤
 
 1. 确认目标仓库是 [aliyun/alibabacloud-esa-cli](https://github.com/aliyun/alibabacloud-esa-cli)，默认分支为 `master`。
-2. 检查本次 PR 的 `.github/workflows/main.yml`、`compat.yml`、`release.yml`、`scripts/release/` 和测试改动。
+2. 检查本次 PR 的 `.github/workflows/main.yml`、`pr-platforms.yml`、`compat.yml`、`release.yml`、相关共享 action、`scripts/release/` 和测试改动。
 3. 推送当前开发分支、建立指向 master 的 PR；在 Checks 中等待 `CI Gate` 成功。
 4. 若原来没有保护规则，可以先基于此次成功记录配置第 3 节，再在满足规则后合并此 PR。
 5. 确认 workflow 已进入 master。GitHub 的手动运行入口要求该 workflow 在默认分支存在；以后运行时可以选择 release 分支。
@@ -76,7 +76,7 @@ Actions 页能找到 `CI` 和 `Release`；PR 页面能看到 `CI Gate`。本地 
 
 ### 完成后的效果
 
-内部 push 和 PR 都触发测试；第三方 fork PR 可以在上游运行相同检查。批准运行只允许启动检查，不等于代码审查通过，也不授予云凭据。
+内部和第三方 fork 的 PR 对所有目标分支运行相同的检查。`merge_group` 同样按变更选择平台。`master` push 运行 Ubuntu 检查，普通开发分支 push 不另起 CI。fork 审批只允许启动无凭据检查。
 
 依据：[fork 工作流审批](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)。
 
@@ -84,7 +84,7 @@ Actions 页能找到 `CI` 和 `Release`；PR 页面能看到 `CI Gate`。本地 
 
 `release.yml` 在 workflow 顶层设置 `cache-mode: none`，由 GitHub 限制 job token 的缓存读取和写入，并约束其调用的 reusable workflows。仅删除 `setup-node` 的 `cache: npm` 不会撤销缓存写入能力；此设置与 `contents`、`id-token` 权限分别控制不同能力，发布 job 仍只在原审批环境下获得所需权限。
 
-`main.yml` 和 `compat.yml` 的 `workflow_call` 都接受 boolean 输入 `disable-cache`，默认 `false`。普通 CI 的 contract/E2E 保留 npm 缓存；Release 调用 `main.yml` 时传 `true`，后者继续传给 `compat.yml`。共享安装 action 的 `cache-enabled` 是字符串输入，默认 `'true'`；发布及关闭缓存的调用传 `'false'`。`install-smoke` 始终传 `'false'`，让普通 CI 也执行关闭缓存的依赖安装路径。关闭缓存仍保留公共 registry 检查、`npm ci` 加 `npm ls` 的完整性检查及失败重试。
+普通 CI 的契约测试与离线 E2E 保留 npm 缓存。Release 调用完整验证时关闭缓存。共享安装 action 的 `cache-enabled` 是字符串输入，默认 `'true'`。安装冒烟在日常 CI 和 Release 中都传 `'false'`，同时保留公共 registry 检查、`npm ci` 加 `npm ls` 的完整性检查和失败重试。
 
 打包、真实 ESA 集成和发布三个 job 均显式 checkout `${{ github.sha }}`，随后在执行仓库代码前检查 `git rev-parse HEAD` 等于 `RELEASE_SHA`。候选检查已经要求输入的完整 SHA 等于该次运行的 `GITHUB_SHA`，并要求从对应 `release/<version>` 分支运行；使用事件 SHA 不会改为构建分支后来新增的提交。产物 manifest 继续绑定该 SHA、版本、通道与校验和，真实测试和发布复用同一 tarball。
 
@@ -118,8 +118,11 @@ Actions 页能找到 `CI` 和 `Release`；PR 页面能看到 `CI Gate`。本地 
 | Restrict creations / Restrict updates            | 保持关闭                               | 普通 PR 合并和从已验证提交创建发布分支仍可进行 |
 
 只添加实际成功运行后显示的 `CI Gate` 检查，不要把 workflow 显示名称 `CI` 当作检查名称。无需继续逐项维护矩阵、Contract 或 E2E 的检查列表。
-`CI Gate` 在本地实现中汇总所有矩阵、安装测试及行为测试。行为测试另有内部 `Behaviour Gate` 汇总，解决 `needs` 不能跨独立 workflow 汇总的问题。两个汇总门禁只使用 Node.js 内建模块，无须安装发布工具依赖。
-当前覆盖分为三层：单元测试是 Linux/macOS/Windows × Node 18/20/22/24，每组至少 353 项、0 跳过；contract 保持 Ubuntu + Node 24，至少 264 项、0 跳过；离线 E2E 为 Ubuntu/macOS/Windows × Node 24，每个系统执行相同 16 项、0 跳过。E2E 使用 `fail-fast: false` 和带系统名的报告 artifact；`Behaviour Gate` 依赖整个 `e2e` 矩阵与 contract，任一系统失败、取消或跳过都阻断最终 `CI Gate`。
+普通 PR 和 `master` push 的 `CI Gate` 在同一台 Ubuntu runner 上按 Node 18、20、22、24 顺序执行构建与单元测试，并完成所有包管理器安装验证、Node 24 契约与离线 E2E。修改不超过 3,000 个文件且未涉及平台相关路径的 PR 只需启动这一台 runner；Actions 页面可能同时列出因条件不适用而跳过的任务。
+
+不超过 3,000 个变更文件的 PR 涉及共享安装、文件路径、进程、构建或本地运行时时，`pr-platforms.yml` 另用一个 Ubuntu 任务选平台，再为选中的 macOS 或 Windows 各运行一个 Node 24 任务，执行构建、单元测试与离线 E2E。`CI Gate` 通过只读 Actions API 等待并验证该 PR 当前合并提交的补测结果。若改动超过 3,000 个文件，或事件为 `merge_group`，主工作流直接读取完整 Git 差异并运行所需的平台任务。分支保护中继续只选 `CI Gate`。[GitHub 路径过滤范围](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons)
+
+三类 Release 均运行完整的 3 系统 × 4 个 Node 版本矩阵、安装验证、Ubuntu Node 24 契约测试和三个系统的 Node 24 离线 E2E。每组单元测试至少 353 项，契约测试至少 264 项，每个执行离线 E2E 的系统至少 16 项，各组均要求零跳过。应执行的任务失败、取消或跳过时，`CI Gate` 会失败。团队依约暂缓合并，Release 自动停止。
 
 三种系统执行相同的离线 E2E，覆盖配置、登录、env/secret 和交互。它验证真实 CLI 到本地 API 的请求及错误处理，真实 ESA 权限、持久化和部署效果仍需发布验收。当前暂无主动 Windows ACL 加固，也未据此证明凭据文件访问控制策略。上线验收应核对三个 E2E job 和各自报告，远端结果以对应提交的 Actions 记录为准。
 
@@ -137,7 +140,7 @@ Actions 页能找到 `CI` 和 `Release`；PR 页面能看到 `CI Gate`。本地 
 
 ### 检查搜不到时
 
-先通过 push 或 PR 让当前版本 CI 在 GitHub 成功运行；GitHub 要求检查有近期成功记录（官方排障文档为最近 7 天）。不要用关闭保护或添加 bypass 来解决。
+先通过 PR 或 `master` push 让当前版本 CI 在 GitHub 成功运行；GitHub 要求检查有近期成功记录（官方排障文档为最近 7 天）。不要用关闭保护或添加 bypass 来解决。
 手动 `workflow_dispatch` 的检查不能替代 PR required check；Release 中嵌套执行的检查也不用于配置普通 PR 门禁。
 
 ### 完成后的效果与验收
@@ -259,7 +262,7 @@ Environment 必须提前建立并配置：只在 YAML 中写 `environment:` 不�
 1. 内部开发者从 master 创建 feature 分支；外部开发者 fork 后创建自己的分支。
 2. 完成代码与测试，在本地运行 `npm run lint`、`npm run test:ci`、`npm run test:release-tools`。
 3. 涉及 CLI 命令行为时先 `npm run build`，再运行 `npm run test:compat:v1`、`npm run test:e2e`。
-4. push 并创建指向 master 的 PR。内部 push 和 PR 都会跑 CI，这是当前保留的早期反馈行为，可能出现两次运行。
+4. push 并创建指向 master 的 PR。CI 在创建和更新 PR 时运行，普通开发分支 push 不重复触发。向 release 分支提交的热修 PR 也遵循同一套检查。
 5. 等待 `CI Gate`，处理审查意见；目标分支更新时点击 Update branch 或在本地合并最新 master。
 6. 团队至少两名维护者，作者之外至少一名批准；全部条件满足后合并。测试失败时修复原因，不跳过规则。
 7. master 进入 beta 后只修本轮问题；下一版功能留在 feature 分支，直到当前正式版完成。
@@ -316,7 +319,7 @@ stable 相对来源 beta 仅允许 package/lock 版本号、`CHANGELOG.md` 和�
 | 情况                                    | 处理步骤                                                          | 预期效果                                          |
 | --------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------- |
 | CI Gate 失败                            | 展开失败 job → 修复 → push                                        | 新检查成功后才能合并                              |
-| CI Gate 一直等待                        | 确认当前 workflow 已运行、检查名称正确、组织允许 action           | 修复触发/配置问题，不通过 bypass 处理             |
+| CI Gate 等待桌面补测                    | 按 PR 编号和合并 SHA 查找 PR platform tests 的审批与运行状态      | 取得本次提交的补测结果                            |
 | Release 输入不匹配                      | 查看分支、版本、锁文件、SHA 和发布说明                            | 在任何发布操作前失败                              |
 | integration 缺少配置                    | 补充 esa-integration 中对应 Secret/Variable                       | 配置不完整不能被误判成绿色                        |
 | 真实操作或清理失败                      | 查看失败步骤和资源 journal；核对账号权限/站点；清理残留唯一资源   | 发布保持阻断                                      |
@@ -337,7 +340,7 @@ stable 相对来源 beta 仅允许 package/lock 版本号、`CHANGELOG.md` 和�
 
 本地实现包括：
 
-- 单一必需检查 CI Gate，覆盖 3 个系统 × Node 18/20/22/24 的单元测试、安装测试、Ubuntu Node 24 contract，以及 3 个系统 × Node 24 的离线 E2E。
+- 单一必需检查 CI Gate 汇总第 3 节列出的平台、安装、契约与离线 E2E 检查。Release 始终验证完整矩阵。
 - contract/E2E 缺少构建直接报错；HTTP(S) 请求通过测试专用 preload 阻止外联或转到本地 fixture。
 - 无真实账号也完整执行成功/失败登录、交互输入、登出和实际编辑器配置测试。
 - API 集成成功断言、准确命令参数、唯一测试资源与失败清理、最终 tarball 的 staging 部署验证。

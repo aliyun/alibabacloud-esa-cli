@@ -1,0 +1,71 @@
+name: Run offline tests
+description: Build the CLI and run its offline contract or end-to-end suite on Node.js 24.
+inputs:
+  suite:
+    description: Test suite to run (contract or e2e).
+    required: true
+  cache-enabled:
+    description: Enable the npm cache during setup.
+    default: 'true'
+  platform-unit:
+    description: Run the unit suite on this platform before the selected suite.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js and install dependencies
+      uses: ./.github/actions/setup-and-install
+      with:
+        node-version: '24.x'
+        cache-enabled: ${{ inputs.cache-enabled }}
+
+    - name: Build
+      shell: bash
+      run: npm run build
+
+    - name: Run platform unit tests and check test count
+      if: ${{ inputs.platform-unit == 'true' }}
+      shell: bash
+      run: |
+        npm run test:ci -- --reporter=default --reporter=json --outputFile=reports/platform-unit.json
+        node scripts/release/check-test-report.mjs reports/platform-unit.json 353
+
+    - name: Run offline suite and check test count
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        case "$SUITE" in
+          contract)
+            config=vitest.compat.config.ts
+            report=reports/contract.json
+            minimum=264
+            ;;
+          e2e)
+            config=vitest.e2e.v1.config.ts
+            report=reports/e2e.json
+            minimum=16
+            ;;
+          *)
+            echo 'Expected suite to be contract or e2e.' >&2
+            exit 1
+            ;;
+        esac
+        npx vitest run --config "$config" --reporter=default --reporter=json --outputFile="$report"
+        node scripts/release/check-test-report.mjs "$report" "$minimum"
+
+    - name: Upload contract test report
+      if: ${{ always() && inputs.suite == 'contract' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: contract-test-report
+        path: reports/contract.json
+        if-no-files-found: error
+
+    - name: Upload E2E test report
+      if: ${{ always() && inputs.suite == 'e2e' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: e2e-test-report-${{ runner.os == 'Windows' && 'windows-latest' || runner.os == 'macOS' && 'macos-latest' || 'ubuntu-latest' }}
+        path: reports/e2e.json
+        if-no-files-found: error

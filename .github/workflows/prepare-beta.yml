@@ -26,7 +26,9 @@ jobs:
       (github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.path == '.github/workflows/main.yml')
+       github.event.workflow_run.path == '.github/workflows/main.yml' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -37,7 +39,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_SHA: ${{ github.sha }}
         run: |
           pr=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$CI_SHA/pulls?per_page=100" |
             jq -sr --arg sha "$CI_SHA" --arg repo "$GITHUB_REPOSITORY" '
@@ -53,7 +55,8 @@ jobs:
       - uses: actions/checkout@v4
         if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.pr != ''
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # On workflow_run GitHub pins this to the default branch, never the triggering ref.
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.pr != ''

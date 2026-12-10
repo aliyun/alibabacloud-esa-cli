@@ -1,4 +1,0 @@
-interface:
-  display_name: 'ESA CLI 协作开发'
-  short_description: '用 GitHub CLI 建开发分支、验证改动并向 ESA CLI 提交或更新 PR'
-  default_prompt: '使用 $esa-cli-dev 检查当前分支、改动和 PR 状态，告诉我下一步怎么做。'

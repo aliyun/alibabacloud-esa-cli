@@ -1,6 +1,10 @@
 name: Prepare beta
 
 on:
+  workflow_run:
+    workflows: [CI]
+    branches: [master]
+    types: [completed]
   workflow_dispatch:
     inputs:
       bump:
@@ -17,19 +21,50 @@ permissions:
 jobs:
   suggest:
     name: Suggest beta version
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.path == '.github/workflows/main.yml')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # A push run can have an empty pull_requests list even after a merge.
+      - name: Identify the PR merged at the tested commit
+        id: merge
+        if: github.event_name == 'workflow_run'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$CI_SHA/pulls?per_page=100" |
+            jq -sr --arg sha "$CI_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              first(.[][] | select(.merged_at and .base.ref == "master" and
+                .base.repo.full_name == $repo and .merge_commit_sha == $sha) | .number) // empty')
+          if [[ -z "$pr" ]]; then
+            echo "No PR merged into master at $CI_SHA. Skipping the beta suggestion." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "CI passed for PR #$pr merged into master at $CI_SHA." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.pr != ''
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.pr != ''
         with:
           node-version: 24.x
       - name: Install locked release dependencies
+        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.pr != ''
         run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Calculate and explain the suggestion
+        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.pr != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          BUMP: ${{ inputs.bump }}
+          BUMP: ${{ github.event_name == 'workflow_run' && 'auto' || inputs.bump }}
         run: node scripts/release/suggest-beta.mjs "$BUMP"

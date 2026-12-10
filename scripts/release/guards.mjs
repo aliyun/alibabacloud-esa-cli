@@ -128,6 +128,7 @@ export function validateCandidate({
   ref,
   sha,
   expectedSha,
+  autoBetaSha,
   pkg,
   lock,
   notes,
@@ -136,7 +137,14 @@ export function validateCandidate({
   reason = ''
 }) {
   const policy = releasePolicy({ version, releaseType, sourceVersion, reason });
-  if (ref !== `refs/heads/release/${version}`)
+  if (autoBetaSha) {
+    if (
+      ref !== 'refs/heads/master' ||
+      releaseType !== 'beta' ||
+      sha !== autoBetaSha
+    )
+      throw new Error('Automatic beta requires the exact tested master commit');
+  } else if (ref !== `refs/heads/release/${version}`)
     throw new Error('Run from release/<version>');
   if (!fullSha.test(expectedSha) || sha !== expectedSha) {
     throw new Error(

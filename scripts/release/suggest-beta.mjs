@@ -5,7 +5,13 @@ import semver from 'semver';
 import { compareVersions, parseReleaseVersion } from './guards.mjs';
 
 // Each entry records both an occupied version and where it was found.
-export function suggestBeta(mode, registry, master, entries) {
+export function suggestBeta(
+  mode,
+  registry,
+  master,
+  entries,
+  { advisory = true } = {}
+) {
   const { latest, beta } = registry['dist-tags'];
   const published = Object.keys(registry.versions);
   if (
@@ -20,17 +26,40 @@ export function suggestBeta(mode, registry, master, entries) {
     throw new Error('npm beta must point to a published X.Y.Z-beta.N');
   parseReleaseVersion(master);
 
+  // A conflicting target requires a maintainer to choose another release line.
+  function needsDecision(reason) {
+    if (mode !== 'auto') throw new Error(reason);
+    return {
+      summary: [
+        '## Beta target needs review',
+        '',
+        reason,
+        '',
+        'Review pending releases, then run **Prepare beta** manually with the intended bump.',
+        'No version was reserved or published.',
+        ''
+      ].join('\n')
+    };
+  }
+
   let target;
-  if (mode === 'continue') {
+  const bump =
+    mode === 'auto'
+      ? beta && compareVersions(beta, latest) > 0
+        ? 'continue'
+        : 'patch'
+      : mode;
+  const continueBeta = bump === 'continue';
+  if (continueBeta) {
     if (!beta || compareVersions(beta, latest) <= 0)
-      throw new Error(
+      return needsDecision(
         'No active npm beta above latest. Choose patch, minor or major.'
       );
     target = parseReleaseVersion(beta).baseVersion;
   } else {
-    if (!['patch', 'minor', 'major'].includes(mode))
+    if (!['patch', 'minor', 'major'].includes(bump))
       throw new Error('Choose continue, patch, minor or major');
-    target = semver.inc(latest, mode);
+    target = semver.inc(latest, bump);
   }
 
   const occupied = [
@@ -40,7 +69,7 @@ export function suggestBeta(mode, registry, master, entries) {
   ];
   const stable = occupied.find((entry) => entry.version === target);
   if (stable)
-    throw new Error(
+    return needsDecision(
       `Stable target ${target} already exists in ${stable.source}. Check the pending or published release before choosing a target.`
     );
 
@@ -63,7 +92,7 @@ export function suggestBeta(mode, registry, master, entries) {
   const version = prefix + (highest < 0n ? 1n : highest + 1n);
   for (const baseline of [latest, beta, master].filter(Boolean)) {
     if (compareVersions(version, baseline) <= 0)
-      throw new Error(
+      return needsDecision(
         `Suggested ${version} must be newer than ${baseline}. Choose another target.`
       );
   }
@@ -75,16 +104,20 @@ export function suggestBeta(mode, registry, master, entries) {
     `## Suggested beta: \`${version}\``,
     '',
     `- npm latest: \`${latest}\`. npm beta: \`${beta ?? 'unset'}\`. master package: \`${master}\`.`,
-    `- Target: \`${target}\` (${mode === 'continue' ? 'continue the current npm beta' : `${mode} bump from npm latest`}).`,
+    `- Target: \`${target}\` (${continueBeta ? 'continue the current npm beta' : `${bump} bump from npm latest`}).`,
     `- ${basis}`,
-    '- Checked npm versions, master, prepare/release branches, open pull requests and version tags.',
-    '- Advisory only. Confirm the full version with Kinice before preparing the release.',
+    '- Checked npm versions, master, prepare/release branches, open same-repository PRs to master and version tags.',
+    ...(advisory
+      ? [
+          '- Advisory only. No version was reserved or published by Prepare beta.'
+        ]
+      : []),
     ''
   ].join('\n');
   return { version, summary };
 }
 
-async function run() {
+export async function readBetaState() {
   const repo = process.env.GITHUB_REPOSITORY;
   if (!repo) throw new Error('Set GITHUB_REPOSITORY to the owner/repository');
   const api = (path, ...args) =>
@@ -128,7 +161,7 @@ async function run() {
   }
   for (const row of list(
     'pulls',
-    '.[] | [.number, .head.ref, .head.sha] | @tsv'
+    '.[] | select(.head.repo.full_name == .base.repo.full_name and .base.ref == "master") | [.number, .head.ref, .head.sha] | @tsv'
   )) {
     const [number, branch, sha] = row.split('\t');
     const source = `PR #${number}`;
@@ -139,6 +172,11 @@ async function run() {
       entries.push({ version, source });
   }
 
+  return { registry, master, entries };
+}
+
+async function run() {
+  const { registry, master, entries } = await readBetaState();
   const { summary } = suggestBeta(process.argv[2], registry, master, entries);
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY)

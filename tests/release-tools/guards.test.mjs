@@ -50,6 +50,36 @@ test('only the explicitly selected release commit and matching package versions 
     assert.throws(() => validateCandidate({ ...candidate, ...patch }));
 });
 
+test('only the tested master SHA and beta channel can use automatic staging', () => {
+  const automatic = {
+    ...candidate,
+    ref: 'refs/heads/master',
+    autoBetaSha: candidate.sha
+  };
+  assert.equal(validateCandidate(automatic).channel, 'beta');
+  for (const patch of [
+    { autoBetaSha: '' },
+    { autoBetaSha: 'b'.repeat(40) },
+    { ref: candidate.ref },
+    { ref: 'refs/heads/other' },
+    {
+      version: '1.2.3',
+      releaseType: 'stable',
+      sourceVersion: candidate.version
+    },
+    {
+      version: '1.2.3',
+      releaseType: 'hotfix',
+      sourceVersion: '1.2.2',
+      reason: 'fix'
+    }
+  ])
+    assert.throws(
+      () => validateCandidate({ ...automatic, ...patch }),
+      /master|release\//
+    );
+});
+
 test('publishing rejects a changed tarball, version, commit or path', () => {
   const buffer = Buffer.from('verified package');
   const manifest = {

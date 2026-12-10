@@ -194,24 +194,9 @@ npm run build
 node bin/enter.cjs --help
 ```
 
-### Contributing and Using the Development Skill
+### Contributing
 
 Create a branch in the upstream repository if you have write access, or use a personal fork. Run the [contribution checks](https://github.com/aliyun/alibabacloud-esa-cli/blob/master/CONTRIBUTING.md#4-运行检查) and open a pull request against `master`.
-
-The optional `esa-cli-dev` skill uses Git and GitHub CLI (`gh`) to create branches, run checks, open pull requests, and track CI. It does not merge or publish releases.
-
-Open a checkout containing `.agents/skills/esa-cli-dev/SKILL.md` in your coding assistant. For GitHub operations, check `gh auth status` and sign in with `gh auth login` if needed.
-
-| Client                     | Invocation     |
-| -------------------------- | -------------- |
-| Codex                      | `$esa-cli-dev` |
-| Claude Code, Cursor, Qoder | `/esa-cli-dev` |
-
-For example, enter the following request in Codex.
-
-```text
-$esa-cli-dev Run the checks for my changes and draft a PR description. Do not push or open a PR.
-```
 
 ## Troubleshooting
 

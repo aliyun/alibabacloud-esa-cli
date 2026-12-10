@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compareVersions } from '../../scripts/release/guards.mjs';
+import { planBeta } from '../../scripts/release/auto-beta.mjs';
 import { suggestBeta } from '../../scripts/release/suggest-beta.mjs';
 
 const registry = {
@@ -46,6 +47,41 @@ test('beta suggestions bump from latest or continue the current beta with numeri
   assert.throws(
     () => suggestBeta('patch', nextMinor, '1.0.14', []),
     /must be newer/
+  );
+});
+
+test('automatic beta continues the active line or starts the next patch and stops on conflicts', () => {
+  const pending = [{ version: '1.0.15-beta.12', source: 'PR #17' }];
+  assert.deepEqual(
+    suggestBeta('auto', registry, '1.0.14', pending),
+    suggestBeta('continue', registry, '1.0.14', pending)
+  );
+  const noBeta = { ...registry, 'dist-tags': { latest: '1.0.14' } };
+  const stale = {
+    'dist-tags': { ...registry['dist-tags'], latest: '1.0.15' },
+    versions: { ...registry.versions, '1.0.15': {} }
+  };
+  assert.equal(
+    suggestBeta('auto', noBeta, '1.0.14', []).version,
+    '1.0.15-beta.10'
+  );
+  assert.equal(
+    suggestBeta('auto', stale, '1.0.15', []).version,
+    '1.0.16-beta.1'
+  );
+  for (const [data, master, entries] of [
+    [registry, '1.0.14', [{ version: '1.0.15', source: 'PR #18' }]],
+    [registry, '1.1.0', []]
+  ]) {
+    const result = suggestBeta('auto', data, master, entries);
+    assert.equal(result.version, undefined);
+    assert.match(result.summary, /run \*\*Prepare beta\*\* manually/);
+    assert.throws(() => suggestBeta('continue', data, master, entries));
+  }
+  const invalid = { ...registry, 'dist-tags': { latest: '9.9.9' } };
+  assert.throws(
+    () => suggestBeta('auto', invalid, '1.0.14', []),
+    /must point to a published/
   );
 });
 
@@ -234,4 +270,189 @@ test('version preparation supports beta iterations and stable promotion without 
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+const sha = 'a'.repeat(40);
+const previous = 'b'.repeat(40);
+const pr = {
+  number: 17,
+  merged_at: '2026-12-09',
+  merge_commit_sha: sha,
+  base: { ref: 'master', repo: { full_name: 'aliyun/alibabacloud-esa-cli' } }
+};
+const first = '1.0.15-beta.10';
+function plan({
+  pulls = [pr],
+  files = ['src/index.ts'],
+  head = sha,
+  master = sha,
+  tags = '',
+  ...changes
+} = {}) {
+  return planBeta({
+    sha,
+    mode: 'verify',
+    first,
+    readPages: (path) =>
+      path.startsWith('commits/')
+        ? pulls
+        : files.map((filename) =>
+            typeof filename === 'string' ? { filename } : filename
+          ),
+    runGit: (cmd, ref) => {
+      if (cmd === 'show')
+        return JSON.stringify({
+          version: ref.includes('^1') ? '1.0.14' : '1.0.15'
+        });
+      return cmd === 'for-each-ref' ? tags : ref === 'HEAD' ? head : master;
+    },
+    readState: async () => ({ registry, master: '1.0.14', entries: [] }),
+    ...changes
+  });
+}
+test('automatic release is restricted to a PR merged into this repository at the tested master tip', async () => {
+  for (const pull of [
+    { ...pr, merged_at: null },
+    { ...pr, merge_commit_sha: previous },
+    { ...pr, base: { ...pr.base, ref: 'other' } },
+    { ...pr, base: { ...pr.base, repo: { full_name: 'fork/repo' } } }
+  ])
+    assert.equal((await plan({ pulls: [pull] })).version, undefined);
+  assert.equal((await plan({ pulls: [] })).version, undefined);
+  assert.equal((await plan({ master: previous })).version, undefined);
+  await assert.rejects(plan({ head: previous }), /checkout/);
+  await assert.rejects(plan({ mode: 'other' }), /mode/);
+  await assert.rejects(
+    plan({
+      readPages: () => {
+        throw new Error('API unavailable');
+      }
+    }),
+    /API unavailable/
+  );
+  const next = await plan({ pulls: [{ ...pr, merged_at: null }, pr] });
+  assert.equal(next.version, first);
+  assert.match(next.summary, /Verification only/);
+});
+
+test('documentation and manual release PRs are skipped, renames and mixed changes are checked', async () => {
+  for (const files of [
+    ['README.md', 'docs/guide/image.png', 'zh_CN.md'],
+    [
+      'docs/releases/1.0.15.md',
+      'CHANGELOG.md',
+      'package.json',
+      'package-lock.json'
+    ]
+  ])
+    assert.equal((await plan({ files })).version, undefined);
+  for (const files of [
+    ['README.md', 'package-lock.json'],
+    ['docs/releases/1.0.14.md', 'package.json', 'package-lock.json'],
+    [{ filename: 'docs/intro.md', previous_filename: 'src/index.ts' }],
+    ['docs/releases/1.0.15.md', 'bin/enter.cjs']
+  ])
+    assert.equal((await plan({ files })).version, first);
+  for (const files of [[], Array(3000).fill('docs/a.md')])
+    await assert.rejects(plan({ files }), /full PR file list/);
+});
+
+test('first automatic publication requires the approved version and rejects an occupied number', async () => {
+  assert.equal((await plan({ mode: 'publish' })).version, first);
+  for (const value of ['', '1.0.15', '1.0.15-beta.11'])
+    await assert.rejects(plan({ mode: 'publish', first: value }));
+  const state = {
+    registry,
+    master: '1.0.14',
+    entries: [{ version: first, source: 'PR #18' }]
+  };
+  await assert.rejects(
+    plan({ mode: 'publish', readState: async () => state }),
+    /approved version/
+  );
+  assert.equal(
+    (await plan({ tags: `v1.0.15-beta.8 ${sha}` })).version,
+    undefined
+  );
+});
+
+test('the previous beta must be complete and must not be republished for the same SHA', async () => {
+  const data = {
+    'dist-tags': { latest: '1.0.14', beta: first },
+    versions: { ...registry.versions, [first]: {} }
+  };
+  const opts = {
+    mode: 'publish',
+    tags: `v${first} ${previous}`,
+    readState: async () => ({ registry: data, master: '1.0.14', entries: [] }),
+    readSource: async () => ({
+      manifest: { sha: previous },
+      distTagVersion: first
+    })
+  };
+  assert.equal((await plan(opts)).version, '1.0.15-beta.11');
+  assert.equal(
+    (
+      await plan({
+        ...opts,
+        tags: `v${first} ${sha}`,
+        readSource: async () => ({ manifest: { sha }, distTagVersion: first })
+      })
+    ).version,
+    undefined
+  );
+  await assert.rejects(plan({ ...opts, tags: '' }), /approved version/);
+  await assert.rejects(
+    plan({ ...opts, tags: `v${first} ${sha}` }),
+    /must agree/
+  );
+  await assert.rejects(
+    plan({
+      ...opts,
+      readSource: async () => {
+        throw new Error('Release incomplete');
+      }
+    }),
+    /Release incomplete/
+  );
+  const next = '1.0.15-beta.11';
+  data.versions[next] = {};
+  data['dist-tags'].beta = next;
+  await assert.rejects(plan(opts), /Missing published beta tag/);
+});
+
+test('a docs merge can carry an earlier merged change whose release was superseded', async () => {
+  const options = {
+    readPages(path) {
+      if (path === `commits/${sha}/pulls`) return [pr];
+      if (path === `commits/${previous}/pulls`)
+        return [{ ...pr, number: 16, merge_commit_sha: previous }];
+      return [
+        { filename: path === 'pulls/17/files' ? 'README.md' : 'src/new.ts' }
+      ];
+    },
+    runGit(cmd) {
+      return {
+        'rev-parse': sha,
+        log: previous,
+        'ls-tree': 'scripts/release/auto-beta.mjs',
+        tag: '',
+        'for-each-ref': ''
+      }[cmd];
+    }
+  };
+  const next = await plan(options);
+  assert.equal(next.version, first);
+  assert.match(next.summary, /unreleased PR #16/);
+  const done = await plan({
+    ...options,
+    runGit: (cmd) => (cmd === 'tag' ? 'v1.0.15-beta.9' : options.runGit(cmd))
+  });
+  assert.equal(done.version, undefined);
+  const direct = await plan({
+    ...options,
+    readPages: (path) =>
+      path.includes(previous) ? [] : options.readPages(path)
+  });
+  assert.equal(direct.version, undefined);
 });

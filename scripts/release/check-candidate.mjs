@@ -14,6 +14,7 @@ const candidate = await verifyCandidateSource(
   validateCandidate({
     version,
     ref: process.env.GITHUB_REF,
+    autoBetaSha: process.env.AUTO_BETA_SHA,
     sha: process.env.GITHUB_SHA,
     expectedSha: process.env.RELEASE_SHA,
     pkg: JSON.parse(readFileSync('package.json', 'utf8')),

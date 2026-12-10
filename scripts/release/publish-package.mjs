@@ -46,12 +46,14 @@ export async function findGitHubRelease(
 
 export async function publishPackage(
   manifest,
-  { repo, run, registry, getRelease, sleep }
+  { repo, run, registry, getRelease, sleep, automatic = false }
 ) {
   if (repo !== 'aliyun/alibabacloud-esa-cli')
     throw new Error('Unexpected release repository');
   const metadata = validateReleaseMetadata(manifest);
   const prerelease = metadata.type === 'beta';
+  if (automatic && !prerelease)
+    throw new Error('Automatic publication is restricted to beta');
   const tag = `v${manifest.version}`;
   const sourceTag = metadata.sourceVersion ? `v${metadata.sourceVersion}` : '';
   const gitTags = run('git', [
@@ -132,6 +134,18 @@ export async function publishPackage(
         throw new Error(
           'Source package integrity or Git tag does not match the candidate'
         );
+    }
+    if (automatic) {
+      const current = run('git', [
+        'ls-remote',
+        '--exit-code',
+        'origin',
+        'refs/heads/master'
+      ])
+        .trim()
+        .split(/\s+/)[0];
+      if (current !== manifest.sha)
+        return { skipped: 'A newer commit is on master. Skipping this beta.' };
     }
     run('npm', [
       'publish',

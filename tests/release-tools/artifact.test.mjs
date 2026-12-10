@@ -57,6 +57,101 @@ function project(version = betaVersion) {
   return cwd;
 }
 
+function betaCheckout(initialVersion, check) {
+  const cwd = project(initialVersion);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  try {
+    git('init');
+    git('add', '.');
+    git(
+      '-c',
+      'user.name=Release Test',
+      '-c',
+      'user.email=release-test@example.invalid',
+      'commit',
+      '-m',
+      'verified source'
+    );
+    const sha = git('rev-parse', 'HEAD');
+    const stage = (version, commit = sha) =>
+      execFileSync(
+        process.execPath,
+        [resolve('scripts/release/stage-beta.mjs'), version],
+        {
+          cwd,
+          env: { ...process.env, GITHUB_SHA: commit },
+          stdio: 'pipe'
+        }
+      );
+    const read = (file) => readFileSync(join(cwd, file), 'utf8');
+    check({ cwd, git, sha, stage, read });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test('automatic beta staging changes only the versions and adds traceable notes without a commit or tag', () => {
+  for (const initial of ['1.2.2', '1.2.3-beta.9']) {
+    betaCheckout(initial, ({ git, sha, stage, read }) => {
+      const version = '1.2.3-beta.10';
+      const pkg = JSON.parse(read('package.json'));
+      const lock = JSON.parse(read('package-lock.json'));
+      stage(version);
+      pkg.version = lock.version = lock.packages[''].version = version;
+      assert.deepEqual(JSON.parse(read('package.json')), pkg);
+      assert.deepEqual(JSON.parse(read('package-lock.json')), lock);
+      const notes = read(`docs/releases/${version}.md`);
+      assert.ok(
+        notes.includes(
+          `https://github.com/aliyun/alibabacloud-esa-cli/commit/${sha}`
+        )
+      );
+      assert.ok(notes.includes(`esa-cli@${version}`));
+      assert.doesNotMatch(notes, /TODO/);
+      assert.equal(git('rev-parse', 'HEAD'), sha);
+      assert.equal(git('tag'), '');
+    });
+  }
+});
+
+test('automatic beta staging rejects a different checkout, non-increasing versions, conflicting notes and lockfile drift before writing', () => {
+  betaCheckout('1.2.3', ({ cwd, git, stage, read }) => {
+    for (const version of [
+      '1.2.3-beta.99',
+      '1.2.2-beta.10',
+      '1.2.4',
+      '1.2.4-beta.01',
+      '1.2.4-rc.1',
+      '../escape',
+      '1.2.4-beta.1\n'
+    ])
+      assert.throws(() => stage(version));
+    const version = '1.2.4-beta.1';
+    for (const sha of ['', 'f'.repeat(40), 'short'])
+      assert.throws(() => stage(version, sha));
+    assert.equal(git('status', '--porcelain'), '');
+    const notes = join(cwd, `docs/releases/${version}.md`);
+    writeFileSync(notes, 'Handwritten notes');
+    assert.throws(() => stage(version));
+    assert.equal(readFileSync(notes, 'utf8'), 'Handwritten notes');
+    rmSync(notes);
+    assert.equal(git('status', '--porcelain'), '');
+    const lock = JSON.parse(read('package-lock.json'));
+    lock.packages[''].version = '1.2.2';
+    writeFileSync(join(cwd, 'package-lock.json'), JSON.stringify(lock));
+    const before = git('diff');
+    assert.throws(() => stage(version));
+    assert.equal(git('diff'), before);
+    assert.equal(git('ls-files', '--others'), '');
+  });
+  betaCheckout('1.2.3-beta.10', ({ git, stage }) => {
+    for (const version of ['1.2.3-beta.10', '1.2.3-beta.9'])
+      assert.throws(() => stage(version));
+    assert.equal(git('status', '--porcelain'), '');
+  });
+});
+
 test('pack produces a verifiable tarball and rejects corruption after packaging', () => {
   const cwd = project();
   const sha = 'a'.repeat(40);

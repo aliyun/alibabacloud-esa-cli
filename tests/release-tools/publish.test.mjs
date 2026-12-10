@@ -65,6 +65,8 @@ function harness(options = {}) {
       },
       run(command, args) {
         calls.push([command, args]);
+        if (command === 'git' && args.includes('refs/heads/master'))
+          return `${options.master ?? target.sha}\trefs/heads/master\n`;
         if (command === 'git') return targetTags + sourceTags;
         if (command === 'npm') {
           if (options.failPublish) throw new Error('publish failed');
@@ -406,5 +408,40 @@ test('GitHub listing errors and malformed results fail closed instead of hiding 
       request: async () => pages.shift()
     }),
     null
+  );
+});
+
+test('automatic publication checks current master immediately before npm and never publishes stable', async () => {
+  const beta = releaseArtifact('1.2.3-beta.4');
+  const newer = 'b'.repeat(40);
+  const stable = harness();
+  await assert.rejects(
+    publishPackage(artifact, { ...stable.dependencies, automatic: true }),
+    /restricted to beta/
+  );
+  assert.deepEqual(stable.calls, []);
+  const stale = harness({ artifact: beta, master: newer });
+  const result = await publishPackage(beta, {
+    ...stale.dependencies,
+    automatic: true
+  });
+  assert.match(result.skipped, /newer commit/);
+  assert.ok(stale.calls.every(([cmd]) => cmd === 'git'));
+  const current = harness({ artifact: beta });
+  await publishPackage(beta, { ...current.dependencies, automatic: true });
+  assert.deepEqual(
+    current.calls.map(([cmd]) => cmd),
+    ['git', 'git', 'npm', 'gh', 'gh']
+  );
+  assert.ok(current.calls[2][1].includes('beta'));
+  const retry = harness({
+    artifact: beta,
+    master: newer,
+    published: npmPackage(beta)
+  });
+  await publishPackage(beta, { ...retry.dependencies, automatic: true });
+  assert.deepEqual(
+    retry.calls.map(([cmd]) => cmd),
+    ['git', 'gh', 'gh']
   );
 });

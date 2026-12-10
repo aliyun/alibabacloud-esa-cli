@@ -194,24 +194,9 @@ npm run build
 node bin/enter.cjs --help
 ```
 
-### 协作开发与 Skill 使用
+### 协作开发
 
 拥有上游仓库写权限的开发者可直接在上游创建分支，其他贡献者通过个人 fork 开发。完成[提交前检查](https://github.com/aliyun/alibabacloud-esa-cli/blob/master/CONTRIBUTING.md#4-运行检查)后，向 `master` 提交 Pull Request。
-
-可选的 `esa-cli-dev` Skill 通过 Git 和 GitHub CLI（`gh`）创建分支、运行检查、提交 PR 和跟踪 CI。该 Skill 不执行合并或发布。
-
-在编程助手中打开包含 `.agents/skills/esa-cli-dev/SKILL.md` 的仓库根目录。操作 GitHub 前，使用 `gh auth status` 检查登录状态，未登录时执行 `gh auth login`。
-
-| 客户端                     | 调用方式       |
-| -------------------------- | -------------- |
-| Codex                      | `$esa-cli-dev` |
-| Claude Code、Cursor、Qoder | `/esa-cli-dev` |
-
-以 Codex 为例，可在对话中输入以下指令。
-
-```text
-$esa-cli-dev 检查当前改动，运行相关测试并起草 PR 描述。不要推送或创建 PR。
-```
 
 ## 常见问题
 

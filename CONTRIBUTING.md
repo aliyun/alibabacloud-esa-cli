@@ -126,6 +126,32 @@ git merge upstream/master
 
 解决冲突，重新运行受影响的检查，再执行 `git push`。新提交可能需要再次审查。讨论中说明修复方式或保留原实现的理由，方便审查人继续确认。
 
-PR 合并后，维护者和版本负责人确认完整 beta 版本号，才为已合入 master 且通过 CI 的代码准备 beta。常规正式版从已发布并验证的 beta 晋级，紧急热修从当前正式版 tag 起步。三类发布都由 Actions 手动发起，重新运行完整 CI，安装验证最终 tarball，并遵循 `npm-release` 环境已有的审批规则。
+## 7. 合并后的版本建议和发布
 
-合并到 `master` 不代表已发布到 npm。beta 使用 `beta` 通道，正式版和热修使用 `latest`；发布记录见 [GitHub Releases](https://github.com/aliyun/alibabacloud-esa-cli/releases)。贡献者不需要提供真实凭据或执行发布操作。维护者负责核对失败的发布和遗留草稿，重试时不得覆盖已发布版本或移动发布 tag。
+PR 合并到 `master` 后，GitHub 会对合并提交再跑一次 CI。通过后，[Prepare beta](https://github.com/aliyun/alibabacloud-esa-cli/actions/workflows/prepare-beta.yml) 核对合并记录，在 **Summary** 中显示建议版本和计算依据。也可以在 **Prepare beta → Run workflow** 选择 `master`，用 `continue` 延续当前 beta，或用 `patch`、`minor`、`major` 从 npm `latest` 选择目标。这个工作流只计算建议，不占用版本号。
+
+自动计算优先延续比 `latest` 新的 npm `beta` 系列。没有可延续的系列时，选择下一个补丁版本。序号取该系列已占用的最大数字加一，首个序号为 1。计算时检查 npm、`master`、准备和发布分支、同仓库中面向 `master` 的开放 PR 及 Git 标签。例如 `latest` 为 `1.0.14`、`beta` 为 `1.0.15-beta.9` 且没有更高占号时，下一版是 `1.0.15-beta.10`。目标正式版已被占用或版本无法递增时，维护者需要先处理冲突。
+
+### 自动发布 beta
+
+[Release](https://github.com/aliyun/alibabacloud-esa-cli/actions/workflows/release.yml) 只处理本仓库 `master` 上由已合并 PR 产生、且 CI 成功的提交。直接推送、失败或取消的 CI、已发布的提交，以及单纯的文档或手动版本准备 PR 均不会触发新包。连续合并时仅处理最新提交。若文档 PR 取代了尚未发布的代码 PR，会在文档合入后的提交上一起验证该改动。
+
+维护者在 **Settings → Secrets and variables → Actions → Variables** 设置仓库变量。贡献者无须提供 ESA 凭据或 npm 令牌。
+
+| `AUTO_BETA_MODE` | 合并后执行的操作                                                                                                                                                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 未设置           | 仅由 Prepare beta 生成建议。                                                                                                                                                                 |
+| `verify`         | Release 在队列中重新计算候选版本，运行完整验证，保存候选包和清单。跳过发布作业，不写入 npm、Git 标签或 GitHub Release。                                                                      |
+| `publish`        | 须同时设置 `RELEASE_ENABLED=true` 和 `AUTO_BETA_FIRST_VERSION`。首次发布前由 Kinice 确认完整版本号并填入后一个变量。计算结果与确认值不一致时停止。首版发布成功后保留该值，后续版本自动递增。 |
+
+建议先用 `verify` 演练。核对 **Release → Summary** 和 `release-package` 中的 `manifest.json`、安装包及发布说明。真实发布前，确认 npm 上 `esa-cli` 的 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) 授权本仓库的 `release.yml` 和 `npm-release` 环境，允许直接发布。该环境的分支规则需覆盖 `master` 和手动发布分支，已有审批规则仍生效。仅修改变量不会启动发布。下一次符合条件的 CI 完成后才会触发。
+
+自动流程仅在各作业的临时目录中写入候选版本和发布说明，`master` 不会收到版本提交。验证覆盖 Ubuntu、macOS、Windows 上的 Node.js 18、20、22、24，另有安装测试、契约测试和三平台离线 E2E。最终安装包还需通过校验和与实际安装检查。上传前再检查 `master` 是否已更新。通过后只发布到 npm `beta` 通道，并为测试过的提交创建版本标签和 [GitHub 预发布记录](https://github.com/aliyun/alibabacloud-esa-cli/releases)。
+
+如果 npm 已有该版本，GitHub 记录却不完整，请检查原任务的版本号、摘要和草稿，保留原始构件。在原任务中选择 **Re-run failed jobs**，使用同一个包补齐发布记录。发现摘要不符、标签指向其他提交或残留草稿时先人工处理。暂停后续自动发布可将 `AUTO_BETA_MODE` 改回 `verify`。不要取消正在上传的任务。
+
+### 手动发布
+
+手动 beta、常规正式版和紧急热修仍从 `release/<version>` 分支启动 **Release → Run workflow**。填入不带 `v` 的版本号、审核过的完整提交 SHA 和发布类型。正式版填入当前同系列的 beta 版本作为来源，热修填入当前正式版和修复原因。两者发布到 npm `latest` 通道。自动发布开关不允许把 beta 自动晋级为正式版。
+
+正式版只允许在已验证的 beta 上更新版本号、变更日志与本次发布说明。如果后续 `master` 已有其他文件变化，从 beta 对应的标签创建版本准备分支，保留已审查的候选提交并确保它进入 `master` 历史，或先验证并发布新的 beta。不要通过移动标签或覆盖已有 npm 版本来处理冲突。

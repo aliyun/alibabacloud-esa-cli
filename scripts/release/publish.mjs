@@ -11,7 +11,8 @@ const manifest = readArtifact('release-artifacts', {
   sha: process.env.RELEASE_SHA
 });
 const repo = process.env.GITHUB_REPOSITORY;
-await publishPackage(manifest, {
+const result = await publishPackage(manifest, {
+  automatic: process.env.GITHUB_EVENT_NAME === 'workflow_run',
   repo,
   registry: registryVersion,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -25,5 +26,6 @@ await publishPackage(manifest, {
     findGitHubRelease(repo, tag, { token: process.env.GH_TOKEN })
 });
 console.log(
-  `Published ${manifest.name}@${manifest.version} on ${manifest.channel} (${manifest.sha})`
+  result?.skipped ??
+    `Published ${manifest.name}@${manifest.version} on ${manifest.channel} (${manifest.sha})`
 );

@@ -7,6 +7,11 @@ on:
         description: Run offline E2E on every supported platform
         type: boolean
         default: true
+      beta-version:
+        description: Stage the automatic beta in each clean release checkout
+        type: string
+        required: false
+        default: ''
       disable-cache:
         description: Disable dependency caching when called by the release workflow
         required: false
@@ -50,6 +55,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Stage the automatic beta
+        if: inputs.full-matrix == true && inputs.beta-version != ''
+        shell: bash
+        env:
+          BETA_VERSION: ${{ inputs.beta-version }}
+        run: node scripts/release/stage-beta.mjs "$BETA_VERSION"
       - uses: ./.github/actions/offline-tests
         with:
           suite: contract
@@ -66,6 +77,12 @@ jobs:
         os: ${{ fromJSON(needs.platforms.outputs.os) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Stage the automatic beta
+        if: inputs.full-matrix == true && inputs.beta-version != ''
+        shell: bash
+        env:
+          BETA_VERSION: ${{ inputs.beta-version }}
+        run: node scripts/release/stage-beta.mjs "$BETA_VERSION"
       - uses: ./.github/actions/offline-tests
         with:
           suite: e2e

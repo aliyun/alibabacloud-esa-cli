@@ -9,9 +9,3 @@ release-artifacts/
 v2/
 test.txt
 .qoder/
-# Only share the ESA CLI skill entry. Keep local Qoder state private.
-!/.qoder/
-/.qoder/**
-!/.qoder/skills/
-!/.qoder/skills/esa-cli-dev/
-!/.qoder/skills/esa-cli-dev/SKILL.md

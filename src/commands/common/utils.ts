@@ -15,16 +15,8 @@ import compress from '../../utils/compress.js';
 import { getProjectConfig } from '../../utils/fileUtils/index.js';
 import { ProjectConfig } from '../../utils/fileUtils/interface.js';
 import sleep from '../../utils/sleep.js';
+import { getVersionConfOptions } from '../../utils/versionOptions.js';
 import { checkIsLoginSuccess } from '../utils.js';
-
-function normalizeNotFoundStrategy(value?: string): string | undefined {
-  if (!value) return undefined;
-  const lower = value.toLowerCase();
-  if (lower === 'singlepageapplication') {
-    return 'SinglePageApplication';
-  }
-  return value;
-}
 
 export async function commitRoutineWithAssets(
   requestParams: CreateRoutineWithAssetsCodeVersionReq,
@@ -264,23 +256,15 @@ export async function generateCodeVersion(
   }
   logger.block();
 
-  const projectConfig = getProjectConfig(projectPath);
-  const notFoundStrategy = normalizeNotFoundStrategy(
-    projectConfig?.assets?.notFoundStrategy
-  );
+  const confOptions = getVersionConfOptions(getProjectConfig(projectPath));
   logger.startSubStep('Generating code version');
   const requestParams: CreateRoutineWithAssetsCodeVersionReq = {
     Name: projectName,
     CodeDescription: description,
     ExtraInfo: JSON.stringify({ Source: 'CLI' }),
-    ...(deployEnv ? { DeployEnv: deployEnv } : {})
+    ...(deployEnv ? { DeployEnv: deployEnv } : {}),
+    ...(confOptions ? { ConfOptions: confOptions } : {})
   };
-
-  if (notFoundStrategy) {
-    requestParams.ConfOptions = {
-      NotFoundStrategy: notFoundStrategy
-    };
-  }
 
   const res = await commitRoutineWithAssets(
     requestParams,

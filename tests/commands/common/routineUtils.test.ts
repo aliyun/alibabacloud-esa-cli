@@ -231,160 +231,131 @@ describe('routineUtils', () => {
   });
 
   describe('generateCodeVersion', () => {
-    it('should normalize singlePageApplication to SinglePageApplication', async () => {
-      const mockProjectConfig = {
-        name: 'test-project',
-        assets: {
-          directory: './dist',
-          notFoundStrategy: 'singlePageApplication'
+    it.each([
+      {
+        label: 'prebuilt assets and two home routes',
+        config: {
+          entry: './edge/home.js',
+          assets: { directory: './dist', htmlHandling: 'none' },
+          edgeFunctionFirst: ['/', '/index.html']
+        },
+        expected: {
+          HtmlHandling: 'none',
+          EdgeFunctionFirst: ['/', '/index.html']
         }
-      };
-
-      (getProjectConfig as any).mockReturnValue(mockProjectConfig);
-
-      const mockApiService = {
-        CreateRoutineWithAssetsCodeVersion: vi.fn().mockResolvedValue({
-          code: '200',
-          data: {
-            CodeVersion: 'test-version',
-            OssPostConfig: {
-              Url: 'test-url',
-              OSSAccessKeyId: 'test-key',
-              Signature: 'test-signature',
-              Key: 'test-key',
-              Policy: 'test-policy'
-            }
+      },
+      {
+        label: 'HTML handling on its own',
+        config: { assets: { directory: 'dist', htmlHandling: 'auto' } },
+        expected: { HtmlHandling: 'auto' }
+      },
+      {
+        label: 'all routes and a case-insensitive SPA strategy',
+        config: {
+          edgeFunctionFirst: true,
+          assets: {
+            directory: 'dist',
+            notFoundStrategy: 'singlePageApplication'
           }
-        }),
-        uploadToOss: vi.fn().mockResolvedValue(true)
-      };
+        },
+        expected: {
+          isAllRoutine: true,
+          NotFoundStrategy: 'SinglePageApplication'
+        }
+      },
+      {
+        label: 'custom not-found strategy with edge priority disabled',
+        config: {
+          edgeFunctionFirst: false,
+          assets: { directory: 'dist', notFoundStrategy: 'customStrategy' }
+        },
+        expected: { NotFoundStrategy: 'customStrategy' }
+      },
+      {
+        label: 'an explicit empty route list',
+        config: { edgeFunctionFirst: [] },
+        expected: { EdgeFunctionFirst: [] }
+      },
+      {
+        label: 'route order, Unicode, wildcards and escaped literals',
+        config: {
+          edgeFunctionFirst: [
+            '/产品/cafe\u0301',
+            '/api/*',
+            '!/api/private/*',
+            '/v?/users',
+            '/literal/\\*',
+            '/encoded/%2a',
+            '/literal/\\?',
+            '/literal/\\!'
+          ]
+        },
+        expected: {
+          EdgeFunctionFirst: [
+            '/%E4%BA%A7%E5%93%81/caf%C3%A9',
+            '/api/*',
+            '!/api/private/*',
+            '/v?/users',
+            '/literal/%2A',
+            '/encoded/%2A',
+            '/literal/%3F',
+            '/literal/%21'
+          ]
+        }
+      },
+      {
+        label: 'no version settings',
+        config: { assets: { directory: './dist' } },
+        expected: undefined
+      },
+      {
+        label: 'disabled edge priority and empty asset settings',
+        config: {
+          edgeFunctionFirst: false,
+          assets: {
+            directory: './dist',
+            htmlHandling: '',
+            notFoundStrategy: ''
+          }
+        },
+        expected: undefined
+      }
+    ])(
+      'maps $label to the create-version request',
+      async ({ config, expected }) => {
+        const server = mockApiService();
+        (ApiService.getInstance as any).mockResolvedValue(server);
+        vi.mocked(getProjectConfig).mockReturnValue({
+          name: 'test-project',
+          ...config
+        });
 
-      (ApiService.getInstance as any).mockResolvedValue(mockApiService);
+        const result = await generateCodeVersion(
+          'test-project',
+          'test description',
+          undefined,
+          undefined,
+          false,
+          undefined,
+          false,
+          'staging'
+        );
 
-      const result = await generateCodeVersion(
-        'test-project',
-        'test description',
-        undefined,
-        undefined,
-        false,
-        undefined
-      );
-
-      expect(
-        mockApiService.CreateRoutineWithAssetsCodeVersion
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({
+        expect(result?.isSuccess).toBe(true);
+        expect(
+          server.CreateRoutineWithAssetsCodeVersion
+        ).toHaveBeenCalledOnce();
+        const [request] = server.CreateRoutineWithAssetsCodeVersion.mock.calls[0];
+        expect(request).toStrictEqual({
           Name: 'test-project',
           CodeDescription: 'test description',
-          ConfOptions: {
-            NotFoundStrategy: 'SinglePageApplication'
-          }
-        })
-      );
-
-      expect(result?.isSuccess).toBe(true);
-    });
-
-    it('should pass any notFoundStrategy value to API', async () => {
-      const mockProjectConfig = {
-        name: 'test-project',
-        assets: {
-          directory: './dist',
-          notFoundStrategy: 'customStrategy'
-        }
-      };
-
-      (getProjectConfig as any).mockReturnValue(mockProjectConfig);
-
-      const mockApiService = {
-        CreateRoutineWithAssetsCodeVersion: vi.fn().mockResolvedValue({
-          code: '200',
-          data: {
-            CodeVersion: 'test-version',
-            OssPostConfig: {
-              Url: 'test-url',
-              OSSAccessKeyId: 'test-key',
-              Signature: 'test-signature',
-              Key: 'test-key',
-              Policy: 'test-policy'
-            }
-          }
-        }),
-        uploadToOss: vi.fn().mockResolvedValue(true)
-      };
-
-      (ApiService.getInstance as any).mockResolvedValue(mockApiService);
-
-      const result = await generateCodeVersion(
-        'test-project',
-        'test description',
-        undefined,
-        undefined,
-        false,
-        undefined
-      );
-
-      expect(
-        mockApiService.CreateRoutineWithAssetsCodeVersion
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({
-          Name: 'test-project',
-          CodeDescription: 'test description',
-          ConfOptions: {
-            NotFoundStrategy: 'customStrategy'
-          }
-        })
-      );
-
-      expect(result?.isSuccess).toBe(true);
-    });
-
-    it('should not pass ConfOptions when notFoundStrategy is not configured', async () => {
-      const mockProjectConfig = {
-        name: 'test-project',
-        assets: {
-          directory: './dist'
-        }
-      };
-
-      (getProjectConfig as any).mockReturnValue(mockProjectConfig);
-
-      const mockApiService = {
-        CreateRoutineWithAssetsCodeVersion: vi.fn().mockResolvedValue({
-          code: '200',
-          data: {
-            CodeVersion: 'test-version',
-            OssPostConfig: {
-              Url: 'test-url',
-              OSSAccessKeyId: 'test-key',
-              Signature: 'test-signature',
-              Key: 'test-key',
-              Policy: 'test-policy'
-            }
-          }
-        }),
-        uploadToOss: vi.fn().mockResolvedValue(true)
-      };
-
-      (ApiService.getInstance as any).mockResolvedValue(mockApiService);
-
-      const result = await generateCodeVersion(
-        'test-project',
-        'test description',
-        undefined,
-        undefined,
-        false,
-        undefined
-      );
-
-      const callArgs =
-        mockApiService.CreateRoutineWithAssetsCodeVersion.mock.calls[0][0];
-      expect(callArgs.Name).toBe('test-project');
-      expect(callArgs.CodeDescription).toBe('test description');
-      expect(callArgs.ConfOptions).toBeUndefined();
-
-      expect(result?.isSuccess).toBe(true);
-    });
+          DeployEnv: 'staging',
+          ExtraInfo: JSON.stringify({ Source: 'CLI' }),
+          ...(expected ? { ConfOptions: expected } : {})
+        });
+        expect(server.createRoutineCodeDeployment).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('waitForCodeVersionReady', () => {
@@ -477,6 +448,8 @@ describe('routineUtils', () => {
       );
 
       expect(result).toBe(true);
+      expect(server.CreateRoutineWithAssetsCodeVersion).not.toHaveBeenCalled();
+      expect(server.uploadToOss).not.toHaveBeenCalled();
       expect(server.createRoutineCodeDeployment).toHaveBeenCalledTimes(2);
       expect(server.createRoutineCodeDeployment).toHaveBeenNthCalledWith(
         1,
@@ -504,6 +477,8 @@ describe('routineUtils', () => {
       );
 
       expect(result).toBe(true);
+      expect(server.CreateRoutineWithAssetsCodeVersion).not.toHaveBeenCalled();
+      expect(server.uploadToOss).not.toHaveBeenCalled();
       expect(server.createRoutineCodeDeployment).toHaveBeenCalledWith(
         expect.objectContaining({
           Name: 'test-project',

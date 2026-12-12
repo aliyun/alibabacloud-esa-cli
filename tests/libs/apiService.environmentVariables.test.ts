@@ -131,20 +131,22 @@ describe('ApiService routine environment variables', () => {
     );
   });
 
-  it('JSON-encodes code version ConfOptions for form data', async () => {
+  it('JSON-encodes asset and route settings together as one form field', async () => {
+    const options = {
+      NotFoundStrategy: 'SinglePageApplication',
+      HtmlHandling: 'none',
+      EdgeFunctionFirst: ['/api/*', '/literal/%2A']
+    };
     await service.CreateRoutineWithAssetsCodeVersion({
       Name: 'my-routine',
-      ConfOptions: { NotFoundStrategy: 'SinglePageApplication' }
+      ConfOptions: options
     });
 
     const [, request] = callApi.mock.calls[0];
-    expect(request.body).toEqual(
-      expect.objectContaining({
-        ConfOptions: JSON.stringify({
-          NotFoundStrategy: 'SinglePageApplication'
-        })
-      })
-    );
+    expect(request.body).toEqual({
+      Name: 'my-routine',
+      ConfOptions: JSON.stringify(options)
+    });
   });
 
   it('lists code version metadata with DeployEnv and HasEnvVars', async () => {

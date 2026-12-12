@@ -10,9 +10,11 @@ export interface ProjectConfig {
   description?: string;
   endpoint?: string;
   entry?: string;
+  edgeFunctionFirst?: boolean | string[];
   assets?: {
     directory: string;
     notFoundStrategy?: string;
+    htmlHandling?: string;
   };
   dev?: DevToolProps;
   [key: string]: any;

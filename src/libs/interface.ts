@@ -342,15 +342,20 @@ export interface CreateRoutineRouteRes {
   data: { RequestId: string; ConfigId: number };
 }
 
+export interface VersionConfOptions {
+  NotFoundStrategy?: string;
+  HtmlHandling?: string;
+  EdgeFunctionFirst?: string[];
+  isAllRoutine?: true;
+}
+
 export interface CreateRoutineWithAssetsCodeVersionReq {
   Name: string;
   CodeDescription?: string;
   BuildId?: string;
   ExtraInfo?: string;
   DeployEnv?: RoutineEnvironment;
-  ConfOptions?: {
-    NotFoundStrategy: string;
-  };
+  ConfOptions?: VersionConfOptions;
 }
 export interface CreateRoutineWithAssetsCodeVersionRes {
   code: string;

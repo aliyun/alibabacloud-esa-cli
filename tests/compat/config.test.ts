@@ -609,6 +609,41 @@ describe('offline build planning and project configuration', () => {
     expect(existsSync(join(dir, 'index.zip'))).toBe(false);
   });
 
+  it('keeps dollar sequences literal in TypeScript backend path aliases', async () => {
+    mkdirSync(join(projectDir, 'parts'));
+    mkdirSync(join(projectDir, 'public'));
+    writeFileSync(join(projectDir, 'public/index.html'), 'page');
+    writeFileSync(
+      join(projectDir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: { paths: { '@app/*': ['./parts/*'] } }
+      })
+    );
+    writeFileSync(
+      join(projectDir, 'parts/$&status.ts'),
+      'export const message = "ok";'
+    );
+    writeFileSync(
+      join(projectDir, 'server.ts'),
+      'import { message } from "@app/$&status"; export default () => message;'
+    );
+
+    const result = await cli(
+      'build',
+      '--backend-entry',
+      'server.ts',
+      '--assets',
+      'public'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+    const code = new AdmZip(zip.readFile('fc/code.zip')!);
+    expect(code.getEntry('.ts-build/parts/$&status.js')).toBeTruthy();
+    expect(code.readAsText('.ts-build/server.js')).toContain(
+      './parts/$&status.js'
+    );
+  });
+
   it('packages both the backend and static files and rejects a missing backend on rebuild', async () => {
     writeFileSync(join(projectDir, 'index.html'), 'page');
     writeFileSync(

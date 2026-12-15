@@ -135,7 +135,8 @@ vi.mock('../../../src/utils/fileUtils/index.js', () => ({
   getProjectConfigPath: vi.fn(),
   getCliConfig: vi.fn(),
   getTemplatesConfig: vi.fn(),
-  getTemplateHubPath: () => '/tmp',
+  getTemplateHubPath: (name = 'esa-template') =>
+    path.resolve('node_modules', name, 'src'),
   generateConfigFile: vi.fn(),
   updateProjectConfigFile: vi.fn()
 }));
@@ -154,7 +155,6 @@ const demoPath = path.join(workspacePath, 'demo');
 const templatesPath = path.join(path.sep, 'templates');
 const helloTemplatePath = path.join(templatesPath, 'hello');
 const emptyTemplatePath = path.join(templatesPath, 'empty');
-const tmpPath = path.join(path.sep, 'tmp');
 
 const frameworkConfig = {
   react: {
@@ -269,7 +269,7 @@ describe('checkAndUpdatePackage', () => {
     await checkAndUpdatePackage(packageName);
 
     expect(mockFs.readFileSync).toHaveBeenCalledWith(
-      path.resolve('/tmp', '..', 'package.json'),
+      path.resolve('node_modules', packageName, 'package.json'),
       'utf8'
     );
 
@@ -297,7 +297,7 @@ describe('checkAndUpdatePackage', () => {
     await checkAndUpdatePackage(packageName);
 
     expect(mockFs.readFileSync).toHaveBeenCalledWith(
-      path.resolve('/tmp', '..', 'package.json'),
+      path.resolve('node_modules', packageName, 'package.json'),
       'utf8'
     );
 
@@ -379,7 +379,7 @@ describe('checkAndUpdatePackage', () => {
     await checkAndUpdatePackage(packageName);
 
     expect(mockFs.readFileSync).toHaveBeenCalledWith(
-      path.resolve('/tmp', '..', 'package.json'),
+      path.resolve('node_modules', packageName, 'package.json'),
       'utf8'
     );
 
@@ -401,7 +401,7 @@ describe('checkAndUpdatePackage', () => {
     await checkAndUpdatePackage(packageName);
 
     expect(mockFs.readFileSync).toHaveBeenCalledWith(
-      path.resolve('/tmp', '..', 'package.json'),
+      path.resolve('node_modules', packageName, 'package.json'),
       'utf8'
     );
 
@@ -650,7 +650,7 @@ describe('template and framework config helpers', () => {
     expect(prepareTemplateItems()).toEqual([
       {
         label: 'Hello World',
-        value: path.join(tmpPath, 'hello'),
+        value: path.resolve('node_modules', 'esa-template', 'src', 'hello'),
         hint: 'Starter',
         children: []
       }

@@ -135,8 +135,9 @@ function aliasCandidates(
   }
   // TypeScript 只采用精确匹配或最长前缀规则；仅在同一规则的 targets 内依次尝试。
   if (matchedTargets) {
+    // Insert the captured path literally, including names containing $& or $$.
     return matchedTargets.map((target) =>
-      path.resolve(base, target.replace('*', matchedValue))
+      path.resolve(base, target.replace(/\*/g, () => matchedValue))
     );
   }
   return options.baseUrl && includeBaseUrl

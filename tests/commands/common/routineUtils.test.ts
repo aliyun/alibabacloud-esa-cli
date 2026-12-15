@@ -94,7 +94,8 @@ describe('routineUtils', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
   beforeEach(() => {
-    root = fs.realpathSync(
+    // Match fs.promises.realpath when Windows exposes a short (8.3) temp path.
+    root = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'esa-publish-'))
     );
     fs.mkdirSync(path.join(root, 'dist'));

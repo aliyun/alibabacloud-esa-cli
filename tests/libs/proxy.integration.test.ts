@@ -166,7 +166,6 @@ describe('proxy transport integration', () => {
   it.each(['HTTPS_PROXY', 'https_proxy'])(
     'logs in through %s with a verified TLS tunnel',
     async (key) => {
-      vi.stubEnv(key, proxyUrl);
       const script = `
       const { validateCredentials } = await import(${JSON.stringify(pathToFileURL(loginModule).href)});
       console.log(JSON.stringify(await validateCredentials('test-ak', 'test-sk')));
@@ -176,7 +175,10 @@ describe('proxy transport integration', () => {
         ['--input-type=module', '-e', script],
         {
           env: {
-            ...process.env,
+            // Windows treats environment keys case-insensitively. Pass only
+            // the proxy spelling under test, without inherited proxy settings.
+            SystemRoot: process.env.SystemRoot,
+            [key]: proxyUrl,
             CUSTOM_ENDPOINT: endpoint,
             NODE_EXTRA_CA_CERTS: path.join(fixtures, 'cert.pem')
           },

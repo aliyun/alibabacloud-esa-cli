@@ -18,6 +18,7 @@ on:
       - 'src/commands/commit/**'
       - 'src/commands/config.ts'
       - 'src/commands/dev/**'
+      - '!src/commands/dev/ew2/**'
       - 'src/commands/init/**'
       - 'src/commands/utils.ts'
       - 'src/libs/git/**'
@@ -31,12 +32,9 @@ on:
       - 'src/build/**'
       - 'src/utils/credentials.ts'
       - 'src/utils/download.ts'
-      - 'src/utils/fileMd5.ts'
       - 'src/utils/fileUtils/**'
-      - 'src/utils/install/**/*.sh'
       - 'src/utils/install/**/*.ps1'
       - 'src/utils/installDeno.ts'
-      - 'src/utils/installEw2.ts'
       - 'src/utils/openInBrowser.ts'
       - 'tests/commands/build*'
       - 'tests/commands/build*/**'
@@ -64,7 +62,7 @@ concurrency:
 
 jobs:
   select:
-    name: Select desktop platforms
+    name: Select Windows checks
     # The primary CI workflow handles large diffs locally, outside the PR path-filter limit.
     if: ${{ github.event.pull_request.changed_files <= 3000 }}
     runs-on: ubuntu-latest

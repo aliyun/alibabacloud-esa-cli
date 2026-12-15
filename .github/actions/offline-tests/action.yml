@@ -66,6 +66,6 @@ runs:
       if: ${{ always() && inputs.suite == 'e2e' }}
       uses: actions/upload-artifact@v4
       with:
-        name: e2e-test-report-${{ runner.os == 'Windows' && 'windows-latest' || runner.os == 'macOS' && 'macos-latest' || 'ubuntu-latest' }}
+        name: e2e-test-report-${{ runner.os == 'Windows' && 'windows-latest' || 'ubuntu-latest' }}
         path: reports/e2e.json
         if-no-files-found: error

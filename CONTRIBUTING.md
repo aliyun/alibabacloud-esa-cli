@@ -90,6 +90,18 @@ npx vitest run tests/commands/login.test.ts
 
 本地无法验证某项行为时，在 PR 中说明已验证的范围和未验证的原因，便于维护者补充检查。不要将跳过的测试写成已通过。
 
+### 在 macOS 上回归
+
+GitHub Actions 不再申请 macOS 运行器。涉及 CLI 安装、命令入口、构建、文件路径、进程管理或本地运行时的 PR，由开发者在 Mac 上用 Node.js 24 验证待合并的提交。没有 Mac 的贡献者可请维护者代跑。
+
+```bash
+git rev-parse --short HEAD
+node -p 'process.platform + " " + process.arch + " " + process.version'
+npm ci && npm run test:macos
+```
+
+`test:macos` 依次执行构建、带覆盖率的单元测试和离线 E2E，已完成的同一项检查无需重复执行。命令会校验 `reports/macos-unit.json` 和 `reports/macos-e2e.json`，分别要求至少 353 和 16 项测试全部通过，不能跳过。请在 PR 中记录提交号、系统架构、Node.js 版本和结果。GitHub 不会读取本地报告，也不会等待本地回归完成。
+
 ## 5. 提交 Pull Request
 
 检查 `git diff`，只提交本次修改。提交标题保持简短，说明具体改动；可以沿用仓库现有格式，例如 `fix: validate empty login credentials`。
@@ -112,7 +124,9 @@ PR 说明应写清解决的问题、修改后的行为和验证结果。有相�
 
 ## 6. 自动检查与审查
 
-创建或更新 PR 后，通常只需查看一个 Ubuntu `CI Gate` 任务，其中依次执行 Node 18、20、22、24 的构建与单元测试，以及安装验证、契约测试和离线 E2E。涉及安装、路径、进程、构建或本地运行时的改动还会补测受影响的 macOS 或 Windows，`CI Gate` 会核对相应结果。首次贡献或其他符合仓库审批策略的 fork PR，可能需要维护者先批准工作流运行；页面显示等待批准时，不需要提供凭据或反复提交代码。
+创建或更新 PR 后，Ubuntu 上的 `CI Gate` 会依次执行 Node.js 18、20、22、24 的构建与单元测试，以及安装验证、契约测试和离线 E2E。涉及共享构建逻辑、安装、路径、进程或 Windows 运行时的改动会按需加测 Windows。`CI Gate` 只在命中这些路径时核对同一提交的 Windows 结果。只改 macOS 专用文件时，GitHub 只跑 Ubuntu，macOS 按第 4 节在本地验证。
+
+首次贡献或其他符合仓库审批策略的 fork PR，可能需要维护者先批准工作流运行。页面显示等待批准时，不需要提供凭据或反复提交代码。
 
 项目以 **`CI Gate`** 汇总必需检查，覆盖系统与 Node.js 矩阵、安装验证、契约测试和离线 E2E。团队约定在 CI 成功并由作者之外的维护者审查后合并，审查讨论须处理完成。已配置的分支保护可强制执行检查或在新提交后要求重新审批。若检查失败，打开失败 job 的日志，修复后推送到同一个分支，PR 会自动更新。
 
@@ -132,6 +146,33 @@ PR 合并到 `master` 后，GitHub 会对合并提交再跑一次 CI。通过后
 
 自动计算优先延续比 `latest` 新的 npm `beta` 系列。没有可延续的系列时，选择下一个补丁版本。序号取该系列已占用的最大数字加一，首个序号为 1。计算时检查 npm、`master`、准备和发布分支、同仓库中面向 `master` 的开放 PR 及 Git 标签。例如 `latest` 为 `1.0.14`、`beta` 为 `1.0.15-beta.9` 且没有更高占号时，下一版是 `1.0.15-beta.10`。目标正式版已被占用或版本无法递增时，维护者需要先处理冲突。
 
+### 发布前的 macOS 回归
+
+手动发布时，维护者在 Mac 上检出待发布的提交后执行以下检查。启用自动 beta 时，维护者在合并前对 PR 的最新提交执行检查，并在 PR 中记录提交号和结果。合并后的工作流不会等候本地确认。
+
+以下命令使用已安装 Node.js 18、20、22、24 的 nvm。在仓库根目录执行，每个版本重新安装依赖并验证打包，最后用 Node.js 24 执行离线 E2E。
+
+```bash
+(
+  set -e
+  git rev-parse HEAD
+  for version in 18 20 22 24; do
+    nvm use "$version"
+    mkdir -p "reports/node-$version"
+    npm ci
+    npm run lint
+    npm run test:macos:unit
+    cp reports/macos-unit.json "reports/node-$version/unit.json"
+    npm run test:release-tools
+    npm run build
+    npm pack --ignore-scripts --pack-destination "reports/node-$version"
+  done
+  npm run test:macos:e2e
+)
+```
+
+这些命令只在本地打包，不发布到 npm。正式发布仍使用 GitHub Actions 构建和校验的安装包。
+
 ### 自动发布 beta
 
 [Release](https://github.com/aliyun/alibabacloud-esa-cli/actions/workflows/release.yml) 只处理本仓库 `master` 上由已合并 PR 产生、且 CI 成功的提交。直接推送、失败或取消的 CI、已发布的提交，以及单纯的文档或手动版本准备 PR 均不会触发新包。连续合并时仅处理最新提交。若文档 PR 取代了尚未发布的代码 PR，会在文档合入后的提交上一起验证该改动。
@@ -146,7 +187,7 @@ PR 合并到 `master` 后，GitHub 会对合并提交再跑一次 CI。通过后
 
 建议先用 `verify` 演练。核对 **Release → Summary** 和 `release-package` 中的 `manifest.json`、安装包及发布说明。真实发布前，确认 npm 上 `esa-cli` 的 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) 授权本仓库的 `release.yml` 和 `npm-release` 环境，允许直接发布。该环境的分支规则需覆盖 `master` 和手动发布分支，已有审批规则仍生效。仅修改变量不会启动发布。下一次符合条件的 CI 完成后才会触发。
 
-自动流程仅在各作业的临时目录中写入候选版本和发布说明，`master` 不会收到版本提交。验证覆盖 Ubuntu、macOS、Windows 上的 Node.js 18、20、22、24，另有安装测试、契约测试和三平台离线 E2E。最终安装包还需通过校验和与实际安装检查。上传前再检查 `master` 是否已更新。通过后只发布到 npm `beta` 通道，并为测试过的提交创建版本标签和 [GitHub 预发布记录](https://github.com/aliyun/alibabacloud-esa-cli/releases)。
+自动流程仅在各作业的临时目录中写入候选版本和发布说明，`master` 不会收到版本提交。自动和手动发布均在 Ubuntu、Windows 上验证 Node.js 18、20、22、24 共 8 种组合，并在两个系统上用 Node.js 24 跑离线 E2E。安装测试和契约测试在 Ubuntu 上运行。最终安装包还需通过校验和与实际安装检查。上传前再检查 `master` 是否已更新。通过后只发布到 npm `beta` 通道，并为测试过的提交创建版本标签和 [GitHub 预发布记录](https://github.com/aliyun/alibabacloud-esa-cli/releases)。
 
 如果 npm 已有该版本，GitHub 记录却不完整，请检查原任务的版本号、摘要和草稿，保留原始构件。在原任务中选择 **Re-run failed jobs**，使用同一个包补齐发布记录。发现摘要不符、标签指向其他提交或残留草稿时先人工处理。暂停后续自动发布可将 `AUTO_BETA_MODE` 改回 `verify`。不要取消正在上传的任务。
 

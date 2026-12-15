@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       full-matrix:
-        description: Verify all supported platforms and Node versions
+        description: Verify all supported Node versions on Ubuntu and Windows
         type: boolean
         default: true
       beta-version:
@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         node-version: [18.x, 20.x, 22.x, 24.x]
     steps:
       - uses: actions/checkout@v4
@@ -197,7 +197,7 @@ jobs:
           suite: e2e
           cache-enabled: ${{ inputs.disable-cache == true && 'false' || 'true' }}
 
-      - name: Require the selected desktop checks on this PR revision
+      - name: Require the Windows checks selected for this PR revision
         if: steps.select.outcome == 'success' && steps.select.outputs.desktop != '[]'
         env:
           EXPECTED_PLATFORMS: ${{ steps.select.outputs.desktop }}

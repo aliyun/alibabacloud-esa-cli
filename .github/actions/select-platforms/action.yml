@@ -1,5 +1,5 @@
-name: Select desktop platforms
-description: Select macOS and Windows checks for the paths changed since the merge base.
+name: Select Windows checks
+description: Determine whether the paths changed since the merge base require Windows tests.
 inputs:
   base:
     description: Base commit SHA.
@@ -9,7 +9,7 @@ inputs:
     required: true
 outputs:
   desktop:
-    description: JSON array of the selected desktop runner labels.
+    description: JSON array containing windows-latest when required, otherwise empty.
     value: ${{ steps.select.outputs.desktop }}
 runs:
   using: composite
@@ -20,16 +20,14 @@ runs:
         BASE_SHA: ${{ inputs.base }}
         HEAD_SHA: ${{ inputs.head }}
       run: |
-        macos=false
-        windows=false
+        desktop='[]'
         # Treat renames as a deletion and addition. NUL delimiters preserve every path.
         git diff --no-renames --name-only -z "${BASE_SHA:?}...${HEAD_SHA:?}" -- > "$RUNNER_TEMP/esa-platform-paths"
         while IFS= read -r -d '' file; do
           case "$file" in
-            src/commands/dev/ew2/*|src/utils/installEw2.ts|src/utils/install/*.sh|src/utils/fileMd5.ts)
-              macos=true ;;
-            src/commands/dev/mockWorker/*|src/utils/install/*.ps1|src/utils/download.ts|tests/utils/download.integration.test.ts)
-              windows=true ;;
+            # Exclude the macOS-only subtree before matching src/commands/dev/*.
+            src/commands/dev/ew2/*) continue ;;
+            src/utils/install/*.ps1|src/utils/download.ts|tests/utils/download.integration.test.ts|\
             bin/*|package.json|package-lock.json|tsconfig.json|copy.cjs|genLocale.cjs|\
             .github/actions/setup-and-install/*|\
             src/commands/build*|src/commands/commit/*|src/commands/config.ts|src/commands/dev/*|\
@@ -41,11 +39,9 @@ runs:
             tests/commands/build*|tests/commands/commit/*|tests/commands/dev/*|tests/commands/init/*|tests/commands/utils*.test.ts|\
             tests/e2e/*|tests/support/*|tests/utils/basic.test.ts|tests/utils/checkAssetsExist.test.ts|tests/utils/fileUtils/*|\
             tests/setupTest.ts|vitest.config.js|vitest.e2e.v1.config.ts)
-              macos=true
-              windows=true ;;
+              desktop='["windows-latest"]'
+              break ;;
           esac
         done < "$RUNNER_TEMP/esa-platform-paths"
-        desktop=$(jq -cn --argjson mac "$macos" --argjson win "$windows" \
-          '[(if $mac then "macos-latest" else empty end), (if $win then "windows-latest" else empty end)]')
         echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
         echo "Selected desktop platforms: $desktop" >> "$GITHUB_STEP_SUMMARY"

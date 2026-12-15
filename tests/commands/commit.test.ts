@@ -1,8 +1,10 @@
-import { vi, expect, describe, it, afterEach } from 'vitest';
+import { vi, expect, describe, it, beforeEach, afterEach } from 'vitest';
+import yargs from 'yargs/yargs';
 
-import { handleCommit } from '../../src/commands/commit/index.js';
+import commit, { handleCommit } from '../../src/commands/commit/index.js';
 import * as commonUtils from '../../src/commands/common/utils.js';
 import * as promptModule from '../../src/utils/prompt.js';
+import type { CreateRoutineWithAssetsCodeVersionRes } from '../../src/libs/interface.js';
 
 vi.mock('../../src/commands/common/utils.js');
 vi.mock('../../src/utils/prompt.js');
@@ -19,299 +21,183 @@ vi.mock('../../src/libs/logger.js', () => ({
   }
 }));
 
+const projectInfo = {
+  projectRoot: '/project',
+  projectConfig: { name: 'test-project', entry: 'index.js', minify: true },
+  projectName: 'test-project'
+};
+const baseArgv = { _: [], $0: '' };
+function parse(...args: string[]) {
+  return yargs()
+    .strict()
+    .exitProcess(false)
+    .command({ ...commit, handler: () => {} })
+    .parseAsync(['commit', ...args]);
+}
+
 describe('handleCommit', () => {
-  afterEach(() => {
+  beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue(
+      projectInfo
+    );
+    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
+      isSuccess: true,
+      res: {
+        data: { CodeVersion: 'v1' }
+      } as CreateRoutineWithAssetsCodeVersionRes
+    });
   });
 
-  it('should return early if project validation fails', async () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('stops before building if project validation fails', async () => {
     vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue(null);
-
-    const result = await handleCommit({
-      _: [],
-      $0: ''
-    });
-
-    expect(result).toBe(false);
-    expect(commonUtils.validateAndInitializeProject).toHaveBeenCalledWith(
-      undefined
-    );
+    expect(await handleCommit(baseArgv)).toBe(false);
     expect(commonUtils.generateCodeVersion).not.toHaveBeenCalled();
   });
 
-  it('should handle commit with default parameters', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'test-project'
-    });
-
-    vi.mocked(promptModule.default).mockResolvedValue('Test description');
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    const result = await handleCommit({
-      _: [],
-      $0: ''
-    });
-
-    expect(result).toBe(true);
+  it('passes the validated snapshot once with no implicit build flags', async () => {
+    expect(await handleCommit(await parse('--description', 'Release'))).toBe(
+      true
+    );
     expect(commonUtils.validateAndInitializeProject).toHaveBeenCalledWith(
+      undefined,
       undefined
     );
-    expect(promptModule.default).toHaveBeenCalled();
-    expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'test-project',
-      'Test description',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      'production'
-    );
+    expect(commonUtils.generateCodeVersion).toHaveBeenCalledOnce();
+    const [config, ...args] = vi.mocked(commonUtils.generateCodeVersion).mock
+      .calls[0];
+    expect(config).toBe(projectInfo);
+    expect(args).toEqual(['Release', {}, 'production']);
+    expect(promptModule.default).not.toHaveBeenCalled();
   });
 
-  it('should handle commit with custom project name', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'custom-name'
-    });
-
-    vi.mocked(promptModule.default).mockResolvedValue('Test description');
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    await handleCommit({
-      name: 'custom-name',
-      _: [],
-      $0: ''
-    });
-
-    expect(commonUtils.validateAndInitializeProject).toHaveBeenCalledWith(
-      'custom-name'
-    );
-    expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'custom-name',
-      'Test description',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      'production'
-    );
-  });
-
-  it('should handle commit with custom entry file', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'test-project'
-    });
-
-    vi.mocked(promptModule.default).mockResolvedValue('Test description');
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    await handleCommit({
-      entry: 'custom.js',
-      _: [],
-      $0: ''
-    });
-
-    expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'test-project',
-      'Test description',
-      'custom.js',
-      undefined,
-      undefined,
-      undefined,
-      false,
-      'production'
-    );
-  });
-
-  it('should handle commit with assets option', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'test-project'
-    });
-
-    vi.mocked(promptModule.default).mockResolvedValue('Test description');
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    await handleCommit({
-      assets: 'custom-assets',
-      _: [],
-      $0: ''
-    });
-
-    expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'test-project',
-      'Test description',
-      undefined,
-      'custom-assets',
-      undefined,
-      undefined,
-      false,
-      'production'
-    );
-  });
-
-  it('should handle commit with description option', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'test-project'
-    });
-
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    await handleCommit({
-      description: 'Custom description',
-      _: [],
-      $0: ''
-    });
-
+  it('accepts an explicitly empty description', async () => {
+    await handleCommit(await parse('-d', ''));
     expect(promptModule.default).not.toHaveBeenCalled();
     expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'test-project',
-      'Custom description',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
+      projectInfo,
+      '',
+      {},
       'production'
     );
   });
 
-  it('should handle commit with minify option', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'test-project'
-    });
-
-    vi.mocked(promptModule.default).mockResolvedValue('Test description');
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    await handleCommit({
-      minify: true,
-      _: [],
-      $0: ''
-    });
-
+  it('requests an optional description at an interactive terminal', async () => {
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue({
+      isTTY: true
+    } as typeof process.stdin);
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue({
+      isTTY: true
+    } as typeof process.stdout);
+    vi.mocked(promptModule.default).mockResolvedValue('Interactive');
+    await handleCommit(baseArgv);
+    expect(promptModule.default).toHaveBeenCalledOnce();
     expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'test-project',
-      'Test description',
-      undefined,
-      undefined,
-      true,
-      undefined,
-      false,
+      projectInfo,
+      'Interactive',
+      {},
       'production'
     );
   });
 
-  it('should handle commit with all options', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'custom-name'
-    });
-
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
-
-    await handleCommit({
-      name: 'custom-name',
-      entry: 'custom.js',
-      assets: 'custom-assets',
-      description: 'Full commit test',
-      minify: true,
-      _: [],
-      $0: ''
-    });
-
-    expect(commonUtils.validateAndInitializeProject).toHaveBeenCalledWith(
-      'custom-name'
-    );
+  it('accepts a noninteractive commit without a description', async () => {
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue({
+      isTTY: false
+    } as typeof process.stdin);
+    await handleCommit(baseArgv);
     expect(promptModule.default).not.toHaveBeenCalled();
     expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'custom-name',
-      'Full commit test',
-      'custom.js',
-      'custom-assets',
-      true,
-      undefined,
-      false,
+      projectInfo,
+      '',
+      {},
       'production'
     );
   });
 
-  it('should bind a commit to an explicit staging environment', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: {
-        name: 'test-project',
-        entry: 'index.js',
-        assets: { directory: 'assets' }
-      },
-      projectName: 'test-project'
-    });
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: true,
-      res: { data: { CodeVersion: 'v1' } } as any
-    });
+  it.each([
+    { args: ['src/worker.ts'], expected: { erEntry: 'src/worker.ts' } },
+    {
+      args: ['-a', 'dist', '-m'],
+      expected: { assetsDirectory: 'dist', minify: true }
+    },
+    {
+      args: ['--prebuilt', '--no-bundle', '--no-minify'],
+      expected: { prebuilt: true, skipFunctionBuild: true, minify: false }
+    },
+    {
+      args: ['--install-command', '', '--build-command', ''],
+      expected: { installCommand: '', buildCommand: '' }
+    },
+    {
+      args: ['--framework', 'Others', '--backend-entry', 'app.ts', '--bundle'],
+      expected: {
+        framework: 'Others',
+        backendEntry: 'app.ts',
+        skipFunctionBuild: false
+      }
+    }
+  ])(
+    'forwards explicit build options from $args',
+    async ({ args, expected }) => {
+      await handleCommit(await parse(...args, '--description', 'test'));
+      expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
+        projectInfo,
+        'test',
+        expected,
+        'production'
+      );
+    }
+  );
 
-    await handleCommit({
-      description: 'Staging commit',
-      environment: 'staging',
-      _: [],
-      $0: ''
-    });
-
+  it('validates the requested root and project and binds the new version to staging', async () => {
+    await handleCommit(
+      await parse(
+        '--root',
+        'nested/app',
+        '-n',
+        'override',
+        '-e',
+        'staging',
+        '-d',
+        'test'
+      )
+    );
+    expect(commonUtils.validateAndInitializeProject).toHaveBeenCalledWith(
+      'override',
+      'nested/app'
+    );
     expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
-      'test-project',
-      'Staging commit',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
+      projectInfo,
+      'test',
+      {},
       'staging'
     );
   });
 
-  it('should return false when code version generation fails', async () => {
-    vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue({
-      projectConfig: { name: 'test-project', entry: 'index.js', assets: { directory: 'assets' } },
-      projectName: 'test-project'
-    });
-    vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue({
-      isSuccess: false,
-      res: null
-    });
+  it.each([
+    null,
+    { isSuccess: false, res: null },
+    { isSuccess: true, res: null }
+  ])(
+    'rejects an unsuccessful or incomplete version response',
+    async (response) => {
+      vi.mocked(commonUtils.generateCodeVersion).mockResolvedValue(response);
+      expect(await handleCommit({ ...baseArgv, description: 'test' })).toBe(
+        false
+      );
+    }
+  );
 
-    const result = await handleCommit({
-      description: 'Bad commit',
-      _: [],
-      $0: ''
-    });
-
-    expect(result).toBe(false);
+  it('rejects repeated build commands before opening a project', async () => {
+    await expect(
+      handleCommit(
+        await parse('--build-command', 'first', '--build-command', 'second')
+      )
+    ).rejects.toThrow(/only once/);
+    expect(commonUtils.validateAndInitializeProject).not.toHaveBeenCalled();
   });
 });

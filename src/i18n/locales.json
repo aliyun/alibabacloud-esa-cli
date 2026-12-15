@@ -44,8 +44,8 @@
     "zh_CN": "保存一个新版本的代码"
   },
   "config_describe": {
-    "en": "Modify your local or global configuration using -l, -g",
-    "zh_CN": "使用 -l 或 -g 修改本地或全局配置"
+    "en": "Create a project configuration or edit local and global settings",
+    "zh_CN": "创建项目配置，或编辑本地和全局设置"
   },
   "config_local_describe": {
     "en": "Edit local config file",
@@ -1446,5 +1446,161 @@
   "token_validity_tip": {
     "en": "Token is valid for 1 hour",
     "zh_CN": "该 URL 有效期为 1 小时"
+  },
+  "build_choose_framework": {
+    "en": "Choose a framework with --framework",
+    "zh_CN": "请使用 --framework 指定框架"
+  },
+  "build_no_tasks": {
+    "en": "No build tasks detected. Specify an entry file, --assets or --framework, or run esa config init.",
+    "zh_CN": "未检测到构建任务。请指定入口文件、--assets 或 --framework，或运行 esa config init。"
+  },
+  "build_entry": {
+    "en": "Edge function entry file",
+    "zh_CN": "边缘函数入口文件"
+  },
+  "build_root": {
+    "en": "Project directory",
+    "zh_CN": "项目目录"
+  },
+  "build_framework": {
+    "en": "Framework preset",
+    "zh_CN": "框架预设"
+  },
+  "build_install_command": {
+    "en": "Dependency installation command",
+    "zh_CN": "依赖安装命令"
+  },
+  "build_command": {
+    "en": "Application build command",
+    "zh_CN": "应用构建命令"
+  },
+  "build_assets": {
+    "en": "Static assets directory",
+    "zh_CN": "静态资源目录"
+  },
+  "build_backend_entry": {
+    "en": "Node.js backend entry file",
+    "zh_CN": "Node.js 后端入口文件"
+  },
+  "build_minify": {
+    "en": "Minify the edge function",
+    "zh_CN": "压缩边缘函数代码"
+  },
+  "build_bundle": {
+    "en": "Bundle the edge function (use --no-bundle to skip)",
+    "zh_CN": "打包边缘函数（可用 --no-bundle 跳过）"
+  },
+  "build_prebuilt": {
+    "en": "Use existing static assets and skip application installation and build",
+    "zh_CN": "使用已有静态资源，跳过应用的依赖安装与构建"
+  },
+  "build_describe": {
+    "en": "Build and package static assets, edge functions, and server applications",
+    "zh_CN": "构建并打包静态资源、边缘函数和服务端应用"
+  },
+  "build_plan": {
+    "en": "Show the build plan without installing dependencies or building",
+    "zh_CN": "查看构建计划，不安装依赖或执行构建"
+  },
+  "build_request": {
+    "en": "Read a build request from a JSON file",
+    "zh_CN": "从 JSON 文件读取构建请求"
+  },
+  "build_out_dir": {
+    "en": "Output directory for build artifacts or plan.json",
+    "zh_CN": "构建产物或 plan.json 的输出目录"
+  },
+  "config_init_describe": {
+    "en": "Preview and create esa.jsonc for an existing project",
+    "zh_CN": "为已有项目预览并创建 esa.jsonc"
+  },
+  "config_init_root": {
+    "en": "Project directory",
+    "zh_CN": "项目目录"
+  },
+  "config_init_name": {
+    "en": "Project name",
+    "zh_CN": "项目名称"
+  },
+  "config_init_yes": {
+    "en": "Save the suggested configuration without prompting",
+    "zh_CN": "直接保存建议配置，不再询问"
+  },
+  "config_init_edit_conflict": {
+    "en": "Use config init without -l or -g.",
+    "zh_CN": "config init 不能与 -l 或 -g 同时使用。"
+  },
+  "config_init_preset": {
+    "en": "Framework preset (blank for automatic detection)",
+    "zh_CN": "框架预设（留空则自动检测）"
+  },
+  "config_init_assets": {
+    "en": "Static assets directory (optional)",
+    "zh_CN": "静态资源目录（可选）"
+  },
+  "config_init_er": {
+    "en": "Edge Routine entry file (optional)",
+    "zh_CN": "边缘函数入口文件（可选）"
+  },
+  "config_init_backend": {
+    "en": "Backend entry file (optional)",
+    "zh_CN": "后端入口文件（可选）"
+  },
+  "config_init_exists": {
+    "en": "already exists. Run esa config -l in that directory to edit it.",
+    "zh_CN": "已存在。请在该目录下运行 esa config -l 进行编辑。"
+  },
+  "config_init_invalid_root": {
+    "en": "Project directory does not exist",
+    "zh_CN": "项目目录不存在"
+  },
+  "config_init_frameworks": {
+    "en": "Detected frameworks",
+    "zh_CN": "检测到的框架"
+  },
+  "config_init_tasks": {
+    "en": "Build tasks",
+    "zh_CN": "构建任务"
+  },
+  "config_init_empty_name": {
+    "en": "Enter a project name.",
+    "zh_CN": "请输入项目名称。"
+  },
+  "config_init_missing": {
+    "en": "Choose a supported preset, an entry file or a static assets directory in interactive mode.",
+    "zh_CN": "请在交互模式下选择支持的框架预设，或指定入口文件、静态资源目录。"
+  },
+  "config_init_preview": {
+    "en": "Preview only. Pass --yes to write esa.jsonc.",
+    "zh_CN": "当前仅预览。传入 --yes 可写入 esa.jsonc。"
+  },
+  "config_init_confirm": {
+    "en": "How would you like to proceed?",
+    "zh_CN": "接下来如何处理？"
+  },
+  "config_init_save": {
+    "en": "Create esa.jsonc",
+    "zh_CN": "创建 esa.jsonc"
+  },
+  "config_init_adjust": {
+    "en": "Adjust settings",
+    "zh_CN": "调整配置"
+  },
+  "config_init_cancel": {
+    "en": "Cancel",
+    "zh_CN": "取消"
+  },
+  "config_init_created": {
+    "en": "Created esa.jsonc.",
+    "zh_CN": "已创建 esa.jsonc。"
+  },
+  "build_output": {
+    "en": "Build output",
+    "zh_CN": "构建输出目录"
+  },
+  "build_save_config": {
+    "en": "Save these settings to esa.jsonc?",
+    "zh_CN": "将这些配置保存到 esa.jsonc 吗？"
   }
 }

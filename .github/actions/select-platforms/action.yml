@@ -36,7 +36,7 @@ runs:
             src/commands/init/*|src/commands/utils.ts|src/libs/git/*|src/libs/logger.ts|\
             src/utils/checkOS.ts|src/utils/checkDevPort.ts|src/utils/checkVersion.ts|\
             src/utils/checkAssetsExist.ts|src/utils/checkEntryFileExist.ts|\
-            src/utils/command.ts|src/utils/compress.ts|src/utils/credentials.ts|src/utils/fileUtils/*|\
+            src/utils/command.ts|src/build/*|src/utils/credentials.ts|src/utils/fileUtils/*|\
             src/utils/installDeno.ts|src/utils/openInBrowser.ts|\
             tests/commands/build*|tests/commands/commit/*|tests/commands/dev/*|tests/commands/init/*|tests/commands/utils*.test.ts|\
             tests/e2e/*|tests/support/*|tests/utils/basic.test.ts|tests/utils/checkAssetsExist.test.ts|tests/utils/fileUtils/*|\

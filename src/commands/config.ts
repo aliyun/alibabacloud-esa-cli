@@ -29,9 +29,53 @@ const editConfigFile = (configPath: string) => {
 
 const check: CommandModule = {
   command: 'config',
-  describe: `📝 ${t('config_describe').d('Modify your local or global configuration using -l, -g')}`,
+  describe: `📝 ${t('config_describe').d('Create a project configuration or edit local and global settings')}`,
   builder: (yargs: Argv) => {
     return yargs
+      .command(
+        'init',
+        t('config_init_describe').d(
+          'Preview and create esa.jsonc for an existing project'
+        ),
+        (args) =>
+          args
+            .option('root', {
+              type: 'string',
+              requiresArg: true,
+              describe: t('config_init_root').d('Project directory')
+            })
+            .option('name', {
+              type: 'string',
+              requiresArg: true,
+              describe: t('config_init_name').d('Project name')
+            })
+            .option('yes', {
+              alias: 'y',
+              type: 'boolean',
+              describe: t('config_init_yes').d(
+                'Save the suggested configuration without prompting'
+              )
+            }),
+        async (argv) => {
+          try {
+            if (argv.local || argv.global) {
+              throw new Error(
+                t('config_init_edit_conflict').d(
+                  'Use config init without -l or -g.'
+                )
+              );
+            }
+            const { initializeProjectConfig } =
+              await import('../config/init.js');
+            await initializeProjectConfig(argv);
+          } catch (error) {
+            console.error(
+              error instanceof Error ? error.message : String(error)
+            );
+            process.exitCode = 1;
+          }
+        }
+      )
       .option('local', {
         alias: 'l',
         describe: t('config_local_describe').d('Edit local config file'),
@@ -44,9 +88,9 @@ const check: CommandModule = {
         type: 'boolean',
         default: false
       })
-      .usage(`${t('common_usage').d('Usage')}: esa-cli config [-l | -g]`)
+      .usage(`${t('common_usage').d('Usage')}: esa-cli config [init | -l | -g]`)
       .check((argv: ArgumentsCamelCase) => {
-        if (!argv.local && !argv.global) {
+        if (argv._[1] !== 'init' && !argv.local && !argv.global) {
           yargs.showHelp();
         }
         return true;

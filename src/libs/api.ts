@@ -18,11 +18,12 @@ import logger from './logger.js';
 import { enableSdkProxy } from './proxy.js';
 
 class Client {
-  client: ESA.default;
+  private activeClient?: ESA.default;
 
-  constructor() {
-    const config = getApiConfig();
-    this.client = Client.createClient(config);
+  // Importing command definitions must not read project settings or initialize
+  // credentials before an offline build has selected its project root.
+  get client(): ESA.default {
+    return (this.activeClient ??= Client.createClient(getApiConfig()));
   }
 
   static createClient(config: CliConfig): ESA.default {
@@ -40,7 +41,7 @@ class Client {
   }
 
   updateConfig(config: CliConfig) {
-    this.client = Client.createClient(config);
+    this.activeClient = Client.createClient(config);
   }
 
   callApi = async <RequestType, ResponseType>(

@@ -1,5 +1,12 @@
+import { createHash } from 'node:crypto';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+import AdmZip from 'adm-zip';
 import chalk from 'chalk';
 
+import type { BuildOptions, InitBuildDefaults } from '../../build/types.js';
+import { readProjectConfig } from '../../config/read.js';
 import t from '../../i18n/index.js';
 import { ApiService } from '../../libs/apiService.js';
 import {
@@ -11,11 +18,8 @@ import {
 } from '../../libs/interface.js';
 import logger from '../../libs/logger.js';
 import { ensureRoutineExists } from '../../utils/checkIsRoutineCreated.js';
-import compress from '../../utils/compress.js';
-import { getProjectConfig } from '../../utils/fileUtils/index.js';
-import { ProjectConfig } from '../../utils/fileUtils/interface.js';
+import { getRoot } from '../../utils/fileUtils/base.js';
 import sleep from '../../utils/sleep.js';
-import { getVersionConfOptions } from '../../utils/versionOptions.js';
 import { checkIsLoginSuccess } from '../utils.js';
 
 export async function commitRoutineWithAssets(
@@ -30,7 +34,7 @@ export async function commitRoutineWithAssets(
     const apiResult =
       await server.CreateRoutineWithAssetsCodeVersion(requestParams);
 
-    if (!apiResult || !apiResult.data.OssPostConfig) {
+    if (!apiResult?.data?.OssPostConfig) {
       return {
         isSuccess: false,
         res: null
@@ -53,6 +57,10 @@ export async function commitRoutineWithAssets(
       };
     }
 
+    if (!apiResult.data.CodeVersion) {
+      logger.error('Missing CodeVersion in response');
+      return { isSuccess: false, res: null };
+    }
     let uploadSuccess = false;
     for (let i = 0; i < 3; i++) {
       uploadSuccess = await server.uploadToOss(
@@ -87,37 +95,37 @@ export async function commitRoutineWithAssets(
   }
 }
 
-/**
- * 通用的项目验证和初始化函数
- * 包含目录检查、项目配置获取、登录检查、routine存在性检查
- */
+export interface PublishProject {
+  projectRoot: string;
+  projectName: string;
+  projectConfig: Record<string, unknown>;
+}
+
 export async function validateAndInitializeProject(
   name?: string,
-  projectPath?: string
-): Promise<{
-  projectConfig: ProjectConfig | null;
-  projectName: string;
-} | null> {
-  const projectConfig = getProjectConfig(projectPath);
-  // allow missing config, derive name from cwd when not provided
+  root?: string,
+  snapshot?: Record<string, unknown>
+): Promise<PublishProject | null> {
+  const projectRoot = await realpath(path.resolve(root ?? getRoot()));
+  if (!(await stat(projectRoot)).isDirectory())
+    throw new Error('Project root must be a directory.');
+  const projectConfig = snapshot ?? readProjectConfig(projectRoot);
   const projectName =
     name ||
-    projectConfig?.name ||
-    (process.cwd().split(/[\\/]/).pop() as string);
+    (typeof projectConfig.name === 'string' && projectConfig.name) ||
+    path.basename(projectRoot);
   if (!projectName) {
     logger.notInProject();
     return null;
   }
+  logger.projectName = projectName;
   logger.startSubStep('Checking login status');
-  const isSuccess = await checkIsLoginSuccess();
-  if (!isSuccess) {
+  if (!(await checkIsLoginSuccess(projectConfig))) {
     logger.endSubStep('Account validation failed');
     return null;
   }
   logger.endSubStep('Logged in');
-
-  await ensureRoutineExists(projectName);
-  return { projectConfig: projectConfig || null, projectName };
+  return { projectRoot, projectName, projectConfig };
 }
 
 /**
@@ -129,159 +137,74 @@ export async function getRoutineDetails(projectName: string) {
   return await server.getRoutine(req, false);
 }
 
-/**
- * 通用的代码压缩和提交函数
- * 支持assets和普通代码两种模式
- */
+interface TemplateBuildOptions {
+  initBuildDefaults?: InitBuildDefaults;
+  onTemplateAssets?: (directory: string) => Promise<void>;
+}
+
+/** Upload only the file described by this invocation's in-memory result. */
+async function readVersionArchive(
+  directory: string,
+  artifact: { path: string; bytes: number; sha256: string }
+) {
+  if (artifact.path !== 'index.zip')
+    throw new Error('Invalid deployment archive path.');
+  const file = path.join(directory, artifact.path);
+  const stat = await lstat(file);
+  if (!stat.isFile() || stat.size !== artifact.bytes)
+    throw new Error('The deployment archive changed after the build.');
+  const data = await readFile(file);
+  if (
+    data.length !== artifact.bytes ||
+    createHash('sha256').update(data).digest('hex') !== artifact.sha256
+  )
+    throw new Error('The deployment archive changed after the build.');
+  return data;
+}
+
 export async function generateCodeVersion(
-  projectName: string,
+  project: PublishProject,
   description: string,
-  entry?: string,
-  assets?: string,
-  minify = false,
-  projectPath?: string,
-  noBundle = false,
-  deployEnv?: RoutineEnvironment
-): Promise<{
-  isSuccess: boolean;
-  res: CreateRoutineWithAssetsCodeVersionRes | null;
-} | null> {
-  const { zip, sourceList, dynamicSources } = await compress(
-    entry,
-    assets,
-    minify,
-    projectPath,
-    noBundle
-  );
-
-  // Pretty print upload directory tree
-  const buildTree = (
-    paths: string[],
-    decorateTopLevel: (name: string) => string
-  ): string[] => {
-    type Node = { children: Map<string, Node>; isFile: boolean };
-    const root: Node = { children: new Map(), isFile: false };
-    const sorted = [...paths].sort((a, b) => a.localeCompare(b));
-    for (const p of sorted) {
-      const parts = p.split('/').filter(Boolean);
-      let node = root;
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        if (!node.children.has(part)) {
-          node.children.set(part, { children: new Map(), isFile: false });
-        }
-        const child = node.children.get(part)!;
-        if (i === parts.length - 1) child.isFile = true;
-        node = child;
-      }
-    }
-    const lines: string[] = [];
-    const render = (node: Node, prefix: string, depth: number) => {
-      const entries = [...node.children.entries()];
-      entries.forEach(([_name, _child], idx) => {
-        const isLast = idx === entries.length - 1;
-        const connector = isLast ? '└ ' : '├ ';
-        const nextPrefix = prefix + (isLast ? '   ' : '│  ');
-        const displayName = depth === 0 ? decorateTopLevel(_name) : _name;
-        lines.push(prefix + connector + displayName);
-        render(_child, nextPrefix, depth + 1);
-      });
-    };
-    render(root, '', 0);
-    return lines.length ? lines : ['-'];
-  };
-
-  const header =
-    chalk.hex('#22c55e')('UPLOAD') + ' Files to be uploaded (source paths)';
-  logger.block();
-  logger.log(header);
-
-  const dynamicSet = new Set(dynamicSources);
-  const LIMIT = 300;
-  const staticPaths = sourceList
-    .filter((p) => !dynamicSet.has(p))
-    .sort((a, b) => a.localeCompare(b));
-  const dynamicPaths = sourceList
-    .filter((p) => dynamicSet.has(p))
-    .sort((a, b) => a.localeCompare(b));
-
-  let omitted = 0;
-  let shownStatic = staticPaths;
-  if (staticPaths.length > LIMIT) {
-    shownStatic = staticPaths.slice(0, LIMIT);
-    omitted = staticPaths.length - LIMIT;
-  }
-
-  // Compute top-level markers based on whether a top-level bucket contains dynamic/static files
-  const topLevelStats = new Map<
-    string,
-    { hasDynamic: boolean; hasStatic: boolean }
-  >();
-  const addStat = (p: string, isDynamic: boolean) => {
-    const top = p.split('/')[0] || p;
-    const stat = topLevelStats.get(top) || {
-      hasDynamic: false,
-      hasStatic: false
-    };
-    if (isDynamic) stat.hasDynamic = true;
-    else stat.hasStatic = true;
-    topLevelStats.set(top, stat);
-  };
-  dynamicPaths.forEach((p) => addStat(p, true));
-  shownStatic.forEach((p) => addStat(p, false));
-
-  const dynamicMarker = chalk.bold.yellowBright(' (dynamic)');
-  const staticMarker = chalk.bold.greenBright(' (static)');
-  const decorateTopLevel = (name: string) => {
-    const stat = topLevelStats.get(name);
-    if (!stat) return name;
-    if (stat.hasDynamic && stat.hasStatic) {
-      return `${name}${dynamicMarker}${staticMarker}`;
-    }
-    if (stat.hasDynamic) return `${name}${dynamicMarker}`;
-    if (stat.hasStatic) return `${name}${staticMarker}`;
-    return name;
-  };
-
-  const combined = [...dynamicPaths, ...shownStatic];
-  const treeLines = buildTree(combined, decorateTopLevel);
-  for (const line of treeLines) {
-    logger.log(line);
-  }
-  if (omitted > 0) {
-    const note = chalk.gray(
-      `Only show the first ${LIMIT} static files, omitted ${omitted} files`
+  cliOptions: BuildOptions,
+  deployEnv?: RoutineEnvironment,
+  template: TemplateBuildOptions = {}
+) {
+  const { runBuild } = await import('../../build/execute.js');
+  const { outDir, result, inferredTemplateAssets } = await runBuild({
+    root: project.projectRoot,
+    projectConfig: project.projectConfig,
+    cliOptions,
+    initBuildDefaults: template.initBuildDefaults
+  });
+  if (inferredTemplateAssets)
+    await template.onTemplateAssets?.(inferredTemplateAssets);
+  if (result.isrCacheDir) {
+    throw new Error(
+      `This build generated ISR cache in ${path.join(outDir, result.isrCacheDir)}. Local cache upload is not available yet. Use the cloud build to publish this project. No code version was created.`
     );
-    logger.log(note);
   }
-  logger.block();
-
-  const confOptions = getVersionConfOptions(getProjectConfig(projectPath));
-  logger.startSubStep('Generating code version');
-  const requestParams: CreateRoutineWithAssetsCodeVersionReq = {
-    Name: projectName,
-    CodeDescription: description,
-    ExtraInfo: JSON.stringify({ Source: 'CLI' }),
-    ...(deployEnv ? { DeployEnv: deployEnv } : {}),
-    ...(confOptions ? { ConfOptions: confOptions } : {})
-  };
-
-  const res = await commitRoutineWithAssets(
-    requestParams,
-    zip?.toBuffer() as Buffer
+  const archive = await readVersionArchive(outDir, result.artifact);
+  const files = new AdmZip(archive)
+    .getEntries()
+    .filter((entry) => !entry.isDirectory);
+  logger.log(
+    `UPLOAD  ${result.artifact.path} (${result.artifact.bytes} bytes, ${files.length} files)`
   );
-
-  if (res?.isSuccess) {
-    return {
-      isSuccess: true,
-      res: res?.res
-    };
-  } else {
-    return {
-      isSuccess: false,
-      res: null
-    };
-  }
+  // Log paths from the verified deployment ZIP, including generated files.
+  for (const entry of files.slice(0, 300)) logger.log(entry.entryName);
+  if (files.length > 300) logger.log(`... ${files.length - 300} more files`);
+  await ensureRoutineExists(project.projectName);
+  const { ConfOptions } = result.versionOptions;
+  return commitRoutineWithAssets(
+    {
+      Name: project.projectName,
+      CodeDescription: description,
+      ExtraInfo: JSON.stringify({ Source: 'CLI' }),
+      ...(deployEnv && { DeployEnv: deployEnv }),
+      ...(Object.keys(ConfOptions).length > 0 && { ConfOptions })
+    },
+    archive
+  );
 }
 
 /**
@@ -308,74 +231,59 @@ export async function deployToEnvironments(
   return await deployCodeVersion(name, codeVersion, env);
 }
 
-/**
- * 通用的快速部署函数
- * 结合了压缩、提交和部署的完整流程
- */
+interface DeployOptions extends TemplateBuildOptions {
+  name?: string;
+  root?: string;
+  projectConfig?: Record<string, unknown>;
+  cliOptions?: BuildOptions;
+  description?: string;
+  environment?: RoutineEnvironment | 'all';
+  version?: string;
+  showPreview?: boolean;
+}
+
 export async function commitAndDeployVersion(
-  projectName?: string,
-  scriptEntry?: string,
-  assets?: string,
-  description = '',
-  projectPath?: string,
-  env: 'staging' | 'production' | 'all' = 'production',
-  minify = false,
-  version?: string,
-  noBundle = false
+  options: DeployOptions
 ): Promise<boolean> {
-  const projectInfo = await validateAndInitializeProject(
-    projectName,
-    projectPath
+  const project = await validateAndInitializeProject(
+    options.name,
+    options.root,
+    options.projectConfig
   );
-
-  if (!projectInfo) {
-    return false;
-  }
-  const { projectConfig } = projectInfo;
-
-  // 2) Use existing version or generate a new one
-  if (version) {
+  if (!project) return false;
+  const env = options.environment ?? 'production';
+  let version = options.version;
+  if (version !== undefined) {
+    if (!version.trim()) throw new Error('Specify a version for --version.');
     logger.startSubStep(`Using existing version ${version}`);
-    const deployed = await deployToEnvironments(
-      projectInfo.projectName,
-      version,
-      env
+  } else {
+    const created = await generateCodeVersion(
+      project,
+      options.description ?? '',
+      options.cliOptions ?? {},
+      env === 'all' ? undefined : env,
+      options
     );
-    logger.endSubStep(deployed ? 'Deploy finished' : 'Deploy failed');
-    return deployed;
+    if (!created?.isSuccess) {
+      logger.endSubStep('Generate version failed');
+      return false;
+    }
+    version = created.res?.data?.CodeVersion;
+    if (!version) {
+      logger.endSubStep('Missing CodeVersion in response');
+      return false;
+    }
+    logger.endSubStep(`Version generated: ${version}`);
   }
-
-  const res = await generateCodeVersion(
-    projectInfo.projectName,
-    description,
-    scriptEntry || projectConfig?.entry,
-    assets || projectConfig?.assets?.directory,
-    minify || projectConfig?.minify,
-    projectPath,
-    noBundle,
-    env === 'all' ? undefined : env
-  );
-  const isCommitSuccess = res?.isSuccess;
-  if (!isCommitSuccess) {
-    logger.endSubStep('Generate version failed');
-    return false;
-  }
-
-  const codeVersion = res?.res?.data?.CodeVersion;
-  if (!codeVersion) {
-    logger.endSubStep('Missing CodeVersion in response');
-    return false;
-  }
-  logger.endSubStep(`Version generated: ${codeVersion}`);
-
-  // 3) Deploy to specified environment(s)
-  const deployed = await deployToEnvironments(
-    projectInfo.projectName,
-    codeVersion,
-    env
-  );
-
-  return deployed;
+  const ok = await deployToEnvironments(project.projectName, version, env);
+  if (ok && options.showPreview !== undefined)
+    await displayDeploySuccess(
+      project.projectName,
+      true,
+      true,
+      options.showPreview
+    );
+  return ok;
 }
 
 /**
@@ -694,6 +602,10 @@ export async function deployWithVersionPercentages(
     };
   });
 
+  if (!pairs.length) {
+    logger.error('Deploy failed: invalid --versions format. Use v1:80,v2:20');
+    return false;
+  }
   if (pairs.length > 2) {
     logger.error('Deploy failed: at most two versions are supported');
     return false;

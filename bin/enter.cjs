@@ -47,7 +47,7 @@ const main = () => {
 
   const nodePath = getRuntimeNodePath();
 
-  return spawn(
+  const child = spawn(
     process.execPath,
     ['--no-warnings', ...process.execArgv, entryPath, ...process.argv.slice(2)],
     {
@@ -57,28 +57,35 @@ const main = () => {
         ...(nodePath ? { NODE_PATH: nodePath } : {})
       }
     }
-  )
-    .on('error', (err) => {
-      console.log('Get Error', err);
-    })
-    .on('exit', (code, signal) => {
-      if (code !== null) {
-        process.exit(code);
-      } else if (signal) {
-        process.kill(process.pid, signal);
-      } else {
-        process.exit(1);
-      }
-    });
+  );
+  const forward = (signal) => {
+    if (process.platform === 'win32' && child.pid) {
+      const result = spawn.sync(
+        'taskkill',
+        ['/pid', String(child.pid), '/T', '/F'],
+        {
+          windowsHide: true,
+          stdio: 'ignore'
+        }
+      );
+      if (result.status === 0) return;
+    }
+    child.kill(signal);
+  };
+  process.on('SIGINT', forward);
+  process.on('SIGTERM', forward);
+  child.once('error', (err) => {
+    console.error('Could not start ESA CLI:', err.message);
+    process.exitCode = 1;
+  });
+  child.once('close', (code, signal) => {
+    process.off('SIGINT', forward);
+    process.off('SIGTERM', forward);
+    if (signal) process.kill(process.pid, signal);
+    else process.exitCode = code !== null && code >= 0 ? code : 1;
+  });
 };
 
 if (require.main === module) {
-  const cliProcess = main();
-  // Normal
-  process.on('SIGINT', () => {
-    cliProcess && cliProcess.kill();
-  });
-  process.on('SIGTERM', () => {
-    cliProcess && cliProcess.kill();
-  });
+  main();
 }

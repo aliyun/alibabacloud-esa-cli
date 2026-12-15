@@ -1,8 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('../../src/libs/apiService.js');
+// Node exposes the CommonJS SDK's default constructor through module.exports.default.
+vi.mock('@alicloud/openapi-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@alicloud/openapi-client')>()),
+  default: { default: vi.fn() }
+}));
 
 import { ApiService } from '../../src/libs/apiService.js';
+import { getVersionOptions } from '../../src/build/versionOptions.js';
+import * as fileUtils from '../../src/utils/fileUtils/index.js';
 
 describe('ApiService routine environment variables', () => {
   let callApi: ReturnType<typeof vi.fn>;
@@ -58,6 +65,20 @@ describe('ApiService routine environment variables', () => {
         PageSize: 50
       })
     );
+  });
+
+  it('uses the supplied configuration for the first API client and reuses that client', async () => {
+    const loadConfig = vi.spyOn(fileUtils, 'getApiConfig');
+    try {
+      const client = await ApiService.getInstance({
+        endpoint: 'phase4-example.invalid',
+        auth: { accessKeyId: 'fixture', accessKeySecret: 'fixture' }
+      });
+      expect(await ApiService.getInstance()).toBe(client);
+      expect(loadConfig).not.toHaveBeenCalled();
+    } finally {
+      loadConfig.mockRestore();
+    }
   });
 
   it('JSON-encodes variables for setRoutineEnvironmentVariables', async () => {
@@ -130,6 +151,40 @@ describe('ApiService routine environment variables', () => {
       })
     );
   });
+
+  it.each([
+    [
+      {
+        assets: {
+          notFoundStrategy: 'singlePageApplication',
+          htmlHandling: 'auto'
+        },
+        edgeFunctionFirst: ['/café/*', '/literal/\\*', '/x/%2A']
+      },
+      {
+        NotFoundStrategy: 'SinglePageApplication',
+        HtmlHandling: 'auto',
+        EdgeFunctionFirst: ['/caf%C3%A9/*', '/literal/%2A', '/x/%2A']
+      }
+    ],
+    [{ edgeFunctionFirst: true }, { isAllRoutine: true }],
+    [{ edgeFunctionFirst: false }, {}]
+  ])(
+    'encodes the build version options exactly once for the OpenAPI form',
+    async (project, expected) => {
+      await service.CreateRoutineWithAssetsCodeVersion({
+        Name: 'my-routine',
+        ExtraInfo: JSON.stringify({ Source: 'CLI' }),
+        DeployEnv: 'staging',
+        ...getVersionOptions(project)
+      });
+
+      const [, request] = callApi.mock.calls[0];
+      expect(JSON.parse(request.body.ConfOptions)).toEqual(expected);
+      expect(JSON.parse(request.body.ExtraInfo)).toEqual({ Source: 'CLI' });
+      expect(request.body.DeployEnv).toBe('staging');
+    }
+  );
 
   it('JSON-encodes asset and route settings together as one form field', async () => {
     const options = {

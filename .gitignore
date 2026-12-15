@@ -3,6 +3,7 @@ dist/
 logs/
 src/commands/dev/er/
 build/
+!src/build/
 coverage/
 reports/
 release-artifacts/

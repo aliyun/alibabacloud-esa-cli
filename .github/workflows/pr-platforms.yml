@@ -28,7 +28,7 @@ on:
       - 'src/utils/checkAssetsExist.ts'
       - 'src/utils/checkEntryFileExist.ts'
       - 'src/utils/command.ts'
-      - 'src/utils/compress.ts'
+      - 'src/build/**'
       - 'src/utils/credentials.ts'
       - 'src/utils/download.ts'
       - 'src/utils/fileMd5.ts'

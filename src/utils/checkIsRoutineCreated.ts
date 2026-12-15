@@ -48,7 +48,7 @@ export async function ensureRoutineExists(name: string) {
       logger.endSubStep('Routine created successfully');
     } else {
       logger.endSubStep('Routine created failed');
-      exit();
+      throw new Error('Could not create the routine.');
     }
   } else {
     log.step('Routine has already exists');

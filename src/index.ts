@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 
+import build from './commands/build.js';
 import commit from './commands/commit/index.js';
 import config from './commands/config.js';
 import deploy from './commands/deploy/index.js';
@@ -43,7 +44,12 @@ const main = async () => {
       if (argv.debug) {
         logger.setLogLevel('debug');
       }
-      if (argv.skipUpdateCheck) {
+      // Offline planning must not prompt or contact the registry.
+      if (
+        argv.skipUpdateCheck ||
+        argv._[0] === 'build' ||
+        (argv._[0] === 'config' && argv._[1] === 'init')
+      ) {
         return;
       }
       try {
@@ -86,7 +92,9 @@ const main = async () => {
       if (args._.length > 0) {
         // Unknown command
         console.error(
-          t('common_sub_command_fail').d(`Use ${cliName} <command> -h to see help`)
+          t('common_sub_command_fail').d(
+            `Use ${cliName} <command> -h to see help`
+          )
         );
         process.exit(1);
       } else {
@@ -104,6 +112,8 @@ const main = async () => {
   esa.command(init);
 
   esa.command(dev);
+
+  esa.command(build);
 
   esa.command(commit);
 

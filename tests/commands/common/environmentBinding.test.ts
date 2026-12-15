@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   commitAndDeployVersion,
@@ -9,20 +12,11 @@ import {
 import { checkIsLoginSuccess } from '../../../src/commands/utils.js';
 import { ApiService } from '../../../src/libs/apiService.js';
 import { ensureRoutineExists } from '../../../src/utils/checkIsRoutineCreated.js';
-import { getProjectConfig } from '../../../src/utils/fileUtils/index.js';
 
 vi.mock('../../../src/libs/apiService.js');
 vi.mock('../../../src/commands/utils.js', () => ({
   checkIsLoginSuccess: vi.fn()
 }));
-vi.mock('../../../src/utils/compress.js', () => ({
-  default: vi.fn().mockResolvedValue({
-    zip: { toBuffer: () => Buffer.from('test-archive') },
-    sourceList: [],
-    dynamicSources: []
-  })
-}));
-vi.mock('../../../src/utils/fileUtils/index.js');
 vi.mock('../../../src/utils/checkIsRoutineCreated.js', () => ({
   ensureRoutineExists: vi.fn()
 }));
@@ -89,15 +83,21 @@ describe('routine code version environment binding', () => {
     createRoutineCodeDeployment: vi.fn().mockResolvedValue({ data: {} })
   });
 
+  let root: string;
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'esa-publish-'));
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.writeFileSync(path.join(root, 'dist/index.html'), 'release');
+    fs.writeFileSync(
+      path.join(root, 'esa.jsonc'),
+      JSON.stringify({ name: 'my-routine', assets: { directory: 'dist' } })
+    );
     vi.clearAllMocks();
     vi.mocked(checkIsLoginSuccess).mockResolvedValue(true);
     vi.mocked(ensureRoutineExists).mockResolvedValue(undefined);
-    vi.mocked(getProjectConfig).mockReturnValue({
-      name: 'my-routine',
-      entry: 'src/index.ts',
-      assets: { directory: 'dist' }
-    } as any);
   });
 
   it('forwards a single DeployEnv from generateCodeVersion', async () => {
@@ -105,13 +105,13 @@ describe('routine code version environment binding', () => {
     (ApiService.getInstance as any).mockResolvedValue(server);
 
     await generateCodeVersion(
-      'my-routine',
+      {
+        projectName: 'my-routine',
+        projectRoot: root,
+        projectConfig: { assets: { directory: 'dist' } }
+      },
       'production release',
-      undefined,
-      undefined,
-      false,
-      undefined,
-      false,
+      {},
       'production'
     );
 
@@ -137,12 +137,11 @@ describe('routine code version environment binding', () => {
     (ApiService.getInstance as any).mockResolvedValue(server);
 
     await expect(
-      commitAndDeployVersion(
-        'my-routine',
-        undefined,
-        undefined,
-        'production release'
-      )
+      commitAndDeployVersion({
+        name: 'my-routine',
+        root,
+        description: 'production release'
+      })
     ).resolves.toBe(true);
 
     expect(server.CreateRoutineWithAssetsCodeVersion).toHaveBeenCalledWith(
@@ -162,14 +161,12 @@ describe('routine code version environment binding', () => {
     (ApiService.getInstance as any).mockResolvedValue(server);
 
     await expect(
-      commitAndDeployVersion(
-        'my-routine',
-        undefined,
-        undefined,
-        'shared release',
-        undefined,
-        'all'
-      )
+      commitAndDeployVersion({
+        name: 'my-routine',
+        root,
+        description: 'shared release',
+        environment: 'all'
+      })
     ).resolves.toBe(true);
 
     const versionRequest =

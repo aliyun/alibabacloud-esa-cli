@@ -30,7 +30,7 @@ function normalizeRoute(route: string): string {
 }
 
 export function getVersionConfOptions(
-  config: ProjectConfig | null
+  config: Pick<ProjectConfig, 'assets' | 'edgeFunctionFirst'> | null
 ): VersionConfOptions | undefined {
   const options: VersionConfOptions = {};
   const { edgeFunctionFirst, assets } = config ?? {};

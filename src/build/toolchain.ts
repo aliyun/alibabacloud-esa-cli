@@ -23,10 +23,10 @@ const defaults: Toolchain = {
     },
     builder: {
       package: 'esa-builders',
-      version: '0.0.1-beta.3',
+      version: '0.0.1-beta.5',
       registry,
       integrity:
-        'sha512-iLM2sYoI/9t9T3yM3cL5EWihOgos/2UHFunz4UNz9HVszjmN4fHvgTnkxclJDBB63ZlwWEUKuf8i/FtedyMfAQ=='
+        'sha512-W72zGUsPKw1eLJaxjzZxD4FYPdkVS3zyfwBjLlLYl9XEra7PCH07k63Xvl6c5qtMApccpzpj++i7pYscHaki1w=='
     }
   }
 };

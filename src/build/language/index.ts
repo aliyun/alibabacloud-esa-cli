@@ -15,7 +15,7 @@ interface BuilderResponse {
   ok: boolean;
   selected?: boolean;
   result?: {
-    fc: { entrypoint: string[]; env?: Record<string, string> };
+    fc: { runtime: string; entrypoint: string[]; env?: Record<string, string> };
     staticDir?: string;
     warnings?: { code: string; message: string }[];
   };
@@ -221,9 +221,7 @@ export async function packageLanguage(
   }
   return {
     hasBackend: true,
-    // Python carries its interpreter, Go carries its executable. Both use
-    // the Node carrier image rather than the Node.js startup wrapper.
-    runtime: 'nodejs26',
+    runtime: result.fc.runtime,
     entrypoint: ['sh', START_SCRIPT, ...entry],
     generatedAssetsDir
   };

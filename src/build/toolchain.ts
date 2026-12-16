@@ -16,10 +16,10 @@ const defaults: Toolchain = {
   tools: {
     pcg: {
       package: 'esa-pcg-cli',
-      version: '0.2.1-beta.6',
+      version: '0.2.1-beta.11',
       registry,
       integrity:
-        'sha512-KxrJgtLvNlvRZ5m7xHQW2yohMJg0oBEM3EQAaUUNQCirsnSR3CZe34+H59twG+4oVhpN29kOflf/HhIHWFGmsQ=='
+        'sha512-GumutEIBOPXrhmb1eG+ZtJLpWWRp/yoM4T9yX2NbkltqhCRiBt2f0B+GPlqMyCoZq0P3ehFN4YKBa8VEWwy9Bg=='
     },
     builder: {
       package: 'esa-builders',

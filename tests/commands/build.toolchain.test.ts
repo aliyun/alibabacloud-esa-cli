@@ -38,7 +38,7 @@ describe('internal build toolchain', () => {
     })).rejects.toThrow('application failed');
     expect(tools.records.builder).toBeUndefined();
     expect(tools.records.pcg).toMatchObject({
-      actualVersion: '0.2.1-beta.6', status: 'failed', failedStage: 'projectBuild',
+      actualVersion: '0.2.1-beta.11', status: 'failed', failedStage: 'projectBuild',
       stages: [{ name: 'install' }, { name: 'prepare' }, { name: 'projectBuild', status: 'failed' }]
     });
   });

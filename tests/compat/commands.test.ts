@@ -25,6 +25,19 @@ const ENVIRONMENT_OPTIONS: OptionSpec[] = [
   { long: '--name', alias: '-n' }
 ];
 
+const PROJECT_BUILD_OPTIONS: OptionSpec[] = [
+  { long: '--root' },
+  { long: '--framework' },
+  { long: '--install-command' },
+  { long: '--build-command' },
+  { long: '--assets', alias: '-a' },
+  { long: '--backend-entry' },
+  { long: '--minify', alias: '-m' },
+  { long: '--bundle' },
+  { long: '--no-bundle' },
+  { long: '--prebuilt' }
+];
+
 const COMMAND_TREE: CommandSpec[] = [
   {
     path: ['login'],
@@ -42,6 +55,19 @@ const COMMAND_TREE: CommandSpec[] = [
       { long: '--global', alias: '-g' }
     ]
   },
+  {
+    path: ['config', 'init'],
+    options: [{ long: '--root' }, { long: '--name' }, { long: '--yes' }]
+  },
+  {
+    path: ['build'],
+    options: [
+      { long: '--plan' },
+      { long: '--request' },
+      { long: '--out-dir' },
+      ...PROJECT_BUILD_OPTIONS
+    ]
+  },
   { path: ['lang'], options: [] },
   {
     path: ['dev'],
@@ -55,26 +81,20 @@ const COMMAND_TREE: CommandSpec[] = [
   {
     path: ['commit'],
     options: [
-      { long: '--minify', alias: '-m' },
-      { long: '--assets', alias: '-a' },
+      ...PROJECT_BUILD_OPTIONS,
       { long: '--description', alias: '-d' },
       { long: '--name', alias: '-n' },
-      { long: '--environment', alias: '-e' },
-      { long: '--bundle' },
-      { long: '--no-bundle' }
+      { long: '--environment', alias: '-e' }
     ]
   },
   {
     path: ['deploy'],
     options: [
+      ...PROJECT_BUILD_OPTIONS,
       { long: '--version', alias: '-v' },
       { long: '--environment', alias: '-e' },
       { long: '--name', alias: '-n' },
-      { long: '--assets', alias: '-a' },
       { long: '--description', alias: '-d' },
-      { long: '--minify', alias: '-m' },
-      { long: '--bundle' },
-      { long: '--no-bundle' },
       { long: '--preview' },
       { long: '--no-preview' },
       { long: '--versions' }
@@ -326,6 +346,20 @@ describe('command help and option inventory', () => {
   });
 });
 
+describe('publishing commands reject build-only options', () => {
+  for (const command of ['commit', 'deploy']) {
+    it.each([
+      ['--plan'],
+      ['--request', 'job.json'],
+      ['--toolchain', 'tools.json'],
+      ['--out-dir', 'output']
+    ])(`${command} rejects %s before opening a project`, async (...args) => {
+      const result = await runCli([command, ...args, '--skip-update-check']);
+      expectFailure(result, /Unknown arguments?:/);
+    });
+  }
+});
+
 describe('required arguments are rejected before executing commands', () => {
   for (const spec of COMMAND_TREE.filter(
     (command) => command.requiredPositional
@@ -436,6 +470,10 @@ describe('invalid values are rejected without --help bypassing validation', () =
 
 describe('deploy parser validates weighted versions before accessing a project', () => {
   const cases = [
+    {
+      args: ['--versions', ''],
+      diagnostic: 'invalid --versions format. Use v1:80,v2:20'
+    },
     {
       args: ['--versions', 'v1:not-a-number'],
       diagnostic: 'invalid --versions format. Use v1:80,v2:20'

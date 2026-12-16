@@ -9,7 +9,10 @@ import fs from 'fs-extra';
 import Haikunator from 'haikunator';
 import { ArgumentsCamelCase } from 'yargs';
 
+import { commandEnvironment } from '../../build/commands.js';
+import { analyzeProject } from '../../build/detect.js';
 import { SelectItem } from '../../components/mutiLevelSelect.js';
+import { readProjectConfig } from '../../config/read.js';
 import t from '../../i18n/index.js';
 import logger from '../../libs/logger.js';
 import Template from '../../libs/templates/index.js';
@@ -20,7 +23,7 @@ import {
   getCliConfig,
   getProjectConfig,
   getTemplatesConfig,
-  templateHubPath,
+  getTemplateHubPath,
   TemplateItem,
   updateProjectConfigFile
 } from '../../utils/fileUtils/index.js';
@@ -73,22 +76,41 @@ export const transferTemplatesToSelectItem = (
   });
 };
 
-export const preInstallDependencies = async (targetPath: string) => {
+export const preInstallDependencies = async (
+  targetPath: string,
+  dependenciesInstalled = false
+) => {
   const packageJsonPath = path.join(targetPath, 'package.json');
   if (fs.existsSync(packageJsonPath)) {
-    logger.log(t('init_install_dependence').d('⌛️ Installing dependencies...'));
-    execSync('npm install', { stdio: 'inherit', cwd: targetPath });
-    logger.success(
-      t('init_install_dependencies_success').d(
-        'Dependencies installed successfully.'
-      )
+    const manager = templatePackageManager(
+      targetPath,
+      getProjectConfig(targetPath) ?? {}
     );
+    if (!dependenciesInstalled) {
+      logger.log(
+        t('init_install_dependence').d('⌛️ Installing dependencies...')
+      );
+      execSync(manager + ' install', {
+        stdio: 'inherit',
+        cwd: targetPath,
+        env: commandEnvironment(targetPath)
+      });
+      logger.success(
+        t('init_install_dependencies_success').d(
+          'Dependencies installed successfully.'
+        )
+      );
+    }
 
     // Read and parse package.json to check for build script
     const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
     if (packageJson.scripts && packageJson.scripts.build) {
       logger.log(t('init_build_project').d('⌛️ Building project...'));
-      execSync('npm run build', { stdio: 'inherit', cwd: targetPath });
+      execSync(manager + ' run build', {
+        stdio: 'inherit',
+        cwd: targetPath,
+        env: commandEnvironment(targetPath)
+      });
       logger.success(
         t('init_build_project_success').d('Project built successfully.')
       );
@@ -108,9 +130,8 @@ export const preInstallDependencies = async (targetPath: string) => {
           // Update config file if present and assets not set
           const projectConfig = getProjectConfig(targetPath);
           if (projectConfig) {
-            const { updateProjectConfigFile } = await import(
-              '../../utils/fileUtils/index.js'
-            );
+            const { updateProjectConfigFile } =
+              await import('../../utils/fileUtils/index.js');
             if (!projectConfig.assets || !projectConfig.assets.directory) {
               await updateProjectConfigFile(
                 { assets: { directory: dir } },
@@ -128,6 +149,36 @@ export const preInstallDependencies = async (targetPath: string) => {
   }
 };
 
+// Legacy starter templates declare an assets directory or ER entry but often
+// rely on init itself to run their package scripts. Save those defaults on
+// the new project so that later build, commit and deploy use the same inputs.
+function templatePackageManager(root: string, config: Record<string, unknown>) {
+  const install = config.installCommand;
+  const configured =
+    typeof install === 'string' &&
+    /^\s*(?:corepack\s+)?(npm|pnpm|yarn|bun)\s+(?:install|i|ci)\b/.exec(
+      install
+    );
+  return configured ? configured[1] : analyzeProject(root).packageManager.name;
+}
+
+function scaffoldBuildCommands(root: string, config: Record<string, unknown>) {
+  if (config.framework !== undefined) return {};
+  const packageFile = path.join(root, 'package.json');
+  if (!fs.existsSync(packageFile)) return {};
+  const { scripts } = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+  const manager = templatePackageManager(root, config);
+  return {
+    ...(config.installCommand === undefined && {
+      installCommand: manager + ' install'
+    }),
+    ...(config.buildCommand === undefined &&
+      scripts?.build && {
+        buildCommand: manager + ' run build'
+      })
+  };
+}
+
 export async function checkAndUpdatePackage(
   packageName: string
 ): Promise<void> {
@@ -140,11 +191,15 @@ export async function checkAndUpdatePackage(
     // Get currently installed version
     const __dirname = getDirName(import.meta.url);
     const packageJsonPath = path.join(__dirname, '../../../');
-    let versionInfo;
+    const env = commandEnvironment(packageJsonPath);
+    let currentVersion: string;
     try {
-      versionInfo = execSync(`npm list ${packageName}`, {
-        cwd: packageJsonPath
-      }).toString();
+      const manifest = path.join(
+        getTemplateHubPath(packageName),
+        '..',
+        'package.json'
+      );
+      currentVersion = JSON.parse(fs.readFileSync(manifest, 'utf8')).version;
     } catch (e) {
       spinner.text = t('template_updating').d(
         'Updating templates to latest...'
@@ -153,6 +208,7 @@ export async function checkAndUpdatePackage(
       fs.removeSync(path.join(packageJsonPath, 'node_modules', packageName));
       execSync(`npm install ${packageName}@latest`, {
         cwd: packageJsonPath,
+        env,
         stdio: 'inherit'
       });
       spinner.stop();
@@ -162,12 +218,11 @@ export async function checkAndUpdatePackage(
       return;
     }
 
-    const match = versionInfo.match(new RegExp(`(${packageName})@([0-9.]+)`));
-    const currentVersion = match ? match[2] : '';
     // Get latest version
 
     const latestVersion: string = execSync(`npm view ${packageName} version`, {
-      cwd: packageJsonPath
+      cwd: packageJsonPath,
+      env
     })
       .toString()
       .trim();
@@ -201,6 +256,7 @@ export async function checkAndUpdatePackage(
         fs.removeSync(path.join(packageJsonPath, 'package-lock.json'));
         execSync(`npm install ${packageName}@latest`, {
           cwd: packageJsonPath,
+          env,
           stdio: 'inherit'
         });
         spinner.stop();
@@ -287,6 +343,7 @@ export function getInitParamsFromArgv(argv: ArgumentsCamelCase): initParams {
     const fw = a.framework as initParams['framework'] | undefined;
     const lang = a.language as initParams['language'] | undefined;
     if (fw) {
+      params.template = undefined;
       params.framework = fw;
       params.category = 'framework';
     }
@@ -443,7 +500,7 @@ export const createProject = async (initParams: initParams) => {
       !path.isAbsolute(selectedTemplatePath) ||
       !fs.existsSync(selectedTemplatePath)
     ) {
-      const instances = getTemplateInstances(templateHubPath);
+      const instances = getTemplateInstances(getTemplateHubPath());
       const matched = instances.find((it) => it.title === initParams.template);
       if (matched) {
         selectedTemplatePath = matched.path;
@@ -476,6 +533,8 @@ export const createProject = async (initParams: initParams) => {
       `${command} ${initParams.name} ${templateFlag} ${extraParams}`.trim();
     const res = await execWithLoginShell(full, {
       interactive: true,
+      env: commandEnvironment(process.cwd()),
+      inheritEnv: false,
       startText: `Starting to execute framework command ${chalk.gray(full)}`,
       doneText: `Framework command executed  ${chalk.gray(full)}`
     });
@@ -487,12 +546,16 @@ export const createProject = async (initParams: initParams) => {
 };
 
 export const installDependencies = async (initParams: initParams) => {
-  if (initParams.template) {
-    return;
-  }
   const targetPath = path.join(process.cwd(), initParams.name);
-  const res = await execCommand(['npm', 'install'], {
+  if (initParams.template) {
+    return preInstallDependencies(targetPath, initParams.installEsaCli);
+  }
+  if (initParams.installEsaCli) return;
+  const { packageManager } = analyzeProject(targetPath);
+  const res = await execCommand([packageManager.name, 'install'], {
     cwd: targetPath,
+    env: commandEnvironment(targetPath),
+    inheritEnv: false,
     useSpinner: true,
     silent: true,
     startText: 'Installing dependencies',
@@ -611,8 +674,15 @@ export const installESACli = async (initParams: initParams) => {
   }
 
   const targetPath = path.join(process.cwd(), initParams.name);
-  const res = await execCommand(['npm', 'install', '-D', 'esa-cli'], {
+  const manager = templatePackageManager(
+    targetPath,
+    getProjectConfig(targetPath) ?? {}
+  );
+  const add = manager === 'npm' ? 'install' : 'add';
+  const res = await execCommand([manager, add, '-D', 'esa-cli'], {
     cwd: targetPath,
+    env: commandEnvironment(targetPath),
+    inheritEnv: false,
     useSpinner: true,
     silent: true,
     startText: 'Installing ESA CLI',
@@ -642,17 +712,12 @@ export const updateConfigFile = async (initParams: initParams) => {
         configFormat,
         notFoundStrategy
       );
-    } else {
-      // TODO revise template config file later
-      // console.log(
-      //   'test:',
-      //   initParams.name,
-      //   undefined,
-      //   targetPath,
-      //   configFormat
-      // );
-      // logger.startSubStep(`Updating config file`);
-      // await generateConfigFile(initParams.name, undefined, targetPath, 'toml');
+      const config = getProjectConfig(targetPath);
+      if (config) {
+        const defaults = scaffoldBuildCommands(targetPath, config);
+        if (Object.keys(defaults).length)
+          await updateProjectConfigFile(defaults, targetPath);
+      }
     }
     logger.endSubStep('Config file updated');
   } catch {
@@ -812,26 +877,8 @@ async function ensureGitignore(
   }
 }
 
-export const buildProject = async (initParams: initParams) => {
-  if (initParams.template) {
-    return;
-  }
-  const targetPath = path.join(process.cwd(), initParams.name);
-  const res = await execCommand(['npm', 'run', 'build'], {
-    useSpinner: true,
-    silent: true,
-    startText: 'Building project',
-    doneText: 'Project built',
-    cwd: targetPath
-  });
-  if (!res.success) {
-    outro(`Build project failed`);
-    exit(1);
-  }
-};
-
 export function prepareTemplateItems(): SelectItem[] {
-  const templateInstanceList = getTemplateInstances(templateHubPath);
+  const templateInstanceList = getTemplateInstances(getTemplateHubPath());
   const templateConfig = getTemplatesConfig();
   const cliConfig = getCliConfig();
   const lang = cliConfig?.lang ?? 'en';
@@ -850,14 +897,28 @@ export const deployProject = async (initParams: initParams) => {
 
   const targetPath = path.join(process.cwd(), initParams.name);
 
-  const res = await commitAndDeployVersion(
-    initParams.name,
-    undefined,
-    undefined,
-    'Init project',
-    targetPath,
-    'production'
-  );
+  // Adding the requested devDependency already installs the application's
+  // dependencies. Preserve custom install scripts and frozen-lockfile checks.
+  const projectConfig = readProjectConfig(targetPath);
+  const skipInstall =
+    initParams.installEsaCli &&
+    (projectConfig.installCommand === undefined ||
+      /^(?:npm|pnpm|yarn|bun) install$/.test(
+        String(projectConfig.installCommand)
+      ));
+  const res = await commitAndDeployVersion({
+    name: initParams.name,
+    description: 'Init project',
+    root: targetPath,
+    environment: 'production',
+    projectConfig,
+    ...(skipInstall && { cliOptions: { installCommand: '' } }),
+    ...(initParams.template && {
+      initBuildDefaults: { inferTemplateAssets: true },
+      onTemplateAssets: (directory: string) =>
+        updateProjectConfigFile({ assets: { directory } }, targetPath)
+    })
+  });
   if (!res) {
     outro(`Deploy project failed`);
     exit(1);
@@ -903,9 +964,13 @@ export async function initializeProject(
   }
 
   await fs.copy(selectedTemplatePath, targetPath);
-  projectConfig.name = name;
-  await updateProjectConfigFile(projectConfig, targetPath);
-  await preInstallDependencies(targetPath);
+  await updateProjectConfigFile(
+    {
+      name,
+      ...scaffoldBuildCommands(targetPath, projectConfig)
+    },
+    targetPath
+  );
 
   return { template: selectTemplate, targetPath };
 }

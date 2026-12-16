@@ -1,9 +1,12 @@
-import { exit } from 'process';
-
 import { intro, outro } from '@clack/prompts';
 import chalk from 'chalk';
 import { CommandModule, Argv, ArgumentsCamelCase } from 'yargs';
 
+import {
+  buildOverrides,
+  checkSingleOptions,
+  projectBuildOptions
+} from '../../build/options.js';
 import t from '../../i18n/index.js';
 import logger from '../../libs/logger.js';
 import promptParameter from '../../utils/prompt.js';
@@ -16,18 +19,7 @@ const commit: CommandModule = {
   command: 'commit [entry]',
   describe: `📦 ${t('commit_describe').d('Commit your code, save as a new version')}`,
   builder: (yargs: Argv) => {
-    return yargs
-      .option('minify', {
-        alias: 'm',
-        describe: t('commit_option_minify').d('Minify code before committing'),
-        type: 'boolean',
-        default: false
-      })
-      .option('assets', {
-        alias: 'a',
-        describe: t('commit_option_assets').d('Assets directory'),
-        type: 'string'
-      })
+    return projectBuildOptions(yargs)
       .option('description', {
         alias: 'd',
         describe: t('commit_option_description').d(
@@ -46,16 +38,11 @@ const commit: CommandModule = {
         type: 'string',
         choices: ['staging', 'production'],
         default: 'production'
-      })
-      .option('bundle', {
-        describe: 'Bundle with esbuild (use --no-bundle to skip)',
-        type: 'boolean',
-        default: true
       });
   },
   handler: async (argv: ArgumentsCamelCase) => {
     const success = await handleCommit(argv);
-    exit(success ? 0 : 1);
+    if (!success) process.exitCode = 1;
   }
 };
 
@@ -63,13 +50,18 @@ export default commit;
 
 export async function handleCommit(argv: ArgumentsCamelCase): Promise<boolean> {
   intro(`Commit an application with ESA`);
-  const projectInfo = await validateAndInitializeProject(argv?.name as string);
+  checkSingleOptions(argv);
+  const projectInfo = await validateAndInitializeProject(
+    argv.name as string | undefined,
+    argv.root as string | undefined
+  );
   if (!projectInfo) return false;
-  const { projectName } = projectInfo;
-  let description;
-  if (argv.description) {
-    description = argv.description as string;
-  } else {
+  let description = argv.description as string | undefined;
+  if (
+    description === undefined &&
+    process.stdin.isTTY &&
+    process.stdout.isTTY
+  ) {
     description = (await promptParameter<string>({
       type: 'text',
       question: t('commit_version_description').d(
@@ -81,13 +73,9 @@ export async function handleCommit(argv: ArgumentsCamelCase): Promise<boolean> {
   }
   logger.startSubStep('Generating code version');
   const res = await generateCodeVersion(
-    projectName,
-    description,
-    argv?.entry as string,
-    argv?.assets as string,
-    argv?.minify as boolean,
-    undefined,
-    argv.bundle === false,
+    projectInfo,
+    description ?? '',
+    buildOverrides(argv),
     (argv.environment as 'staging' | 'production') || 'production'
   );
   const { isSuccess } = res || {};

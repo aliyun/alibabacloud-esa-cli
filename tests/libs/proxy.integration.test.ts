@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { build } from 'esbuild';
+import AdmZip from 'adm-zip';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import httpx from 'httpx';
 import fetch from 'node-fetch';
@@ -87,7 +88,7 @@ beforeAll(async () => {
 
   proxy = http.createServer(async (req, res) => {
     let body = '';
-    for await (const chunk of req) body += chunk.toString();
+    for await (const chunk of req) body += chunk.toString('latin1');
     proxyRequests.push({ url: req.url!, method: req.method!, body });
     if (req.url?.endsWith('/redirect')) {
       res.writeHead(302, { location: `${directUrl}/final` });
@@ -165,7 +166,6 @@ describe('proxy transport integration', () => {
   it.each(['HTTPS_PROXY', 'https_proxy'])(
     'logs in through %s with a verified TLS tunnel',
     async (key) => {
-      vi.stubEnv(key, proxyUrl);
       const script = `
       const { validateCredentials } = await import(${JSON.stringify(pathToFileURL(loginModule).href)});
       console.log(JSON.stringify(await validateCredentials('test-ak', 'test-sk')));
@@ -175,7 +175,10 @@ describe('proxy transport integration', () => {
         ['--input-type=module', '-e', script],
         {
           env: {
-            ...process.env,
+            // Windows treats environment keys case-insensitively. Pass only
+            // the proxy spelling under test, without inherited proxy settings.
+            SystemRoot: process.env.SystemRoot,
+            [key]: proxyUrl,
             CUSTOM_ENDPOINT: endpoint,
             NODE_EXTRA_CA_CERTS: path.join(fixtures, 'cert.pem')
           },
@@ -257,6 +260,10 @@ describe('proxy transport integration', () => {
       typeof import('../../src/libs/apiService.js')
     >('../../src/libs/apiService.js');
     // OSS uploads use the signed configuration, independently of the SDK client.
+    const zip = new AdmZip();
+    zip.addFile('routine/index.js', Buffer.from('export default {};'));
+    zip.addFile('assets/image.bin', Buffer.from([0x00, 0xff, 0xa1]));
+    const archive = zip.toBuffer();
     const result = await ApiService.prototype.uploadToOss(
       {
         OSSAccessKeyId: 'test-oss-ak',
@@ -266,7 +273,7 @@ describe('proxy transport integration', () => {
         Policy: 'test-policy',
         XOssSecurityToken: 'test-token'
       },
-      Buffer.from('test archive content')
+      archive
     );
     expect(result).toBe(true);
     expect(proxyRequests).toHaveLength(1);
@@ -274,7 +281,13 @@ describe('proxy transport integration', () => {
       url: 'http://upload.invalid/oss',
       method: 'POST'
     });
-    expect(proxyRequests[0].body).toContain('test archive content');
+    const multipart = proxyRequests[0].body;
+    const boundary = multipart.slice(0, multipart.indexOf('\r\n'));
+    const part = multipart
+      .split(boundary)
+      .find((item) => item.includes('name="file"'))!;
+    const bytes = part.slice(part.indexOf('\r\n\r\n') + 4, -2);
+    expect(Buffer.from(bytes, 'latin1')).toEqual(archive);
     expect(proxyRequests[0].body).toContain('name="policy"');
   });
 

@@ -7,7 +7,6 @@ import { it, describe, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
   applyFileEdits,
-  buildProject,
   checkAndUpdatePackage,
   configCategory,
   configLanguage,
@@ -136,7 +135,8 @@ vi.mock('../../../src/utils/fileUtils/index.js', () => ({
   getProjectConfigPath: vi.fn(),
   getCliConfig: vi.fn(),
   getTemplatesConfig: vi.fn(),
-  templateHubPath: '/tmp',
+  getTemplateHubPath: (name = 'esa-template') =>
+    path.resolve('node_modules', name, 'src'),
   generateConfigFile: vi.fn(),
   updateProjectConfigFile: vi.fn()
 }));
@@ -155,7 +155,6 @@ const demoPath = path.join(workspacePath, 'demo');
 const templatesPath = path.join(path.sep, 'templates');
 const helloTemplatePath = path.join(templatesPath, 'hello');
 const emptyTemplatePath = path.join(templatesPath, 'empty');
-const tmpPath = path.join(path.sep, 'tmp');
 
 const frameworkConfig = {
   react: {
@@ -256,21 +255,22 @@ afterEach(() => {
 });
 
 describe('checkAndUpdatePackage', () => {
+  beforeEach(() => {
+    mockFs.readFileSync.mockReturnValue('{"version":"1.0.0"}');
+  });
   it('should update package when current version is different from latest version and user confirms', async () => {
     const packageName = 'test-package';
 
-    mockExecSync
-      .mockReturnValueOnce(Buffer.from('test-package@1.0.0'))
-      .mockReturnValueOnce(Buffer.from('2.0.0'));
+    mockExecSync.mockReturnValueOnce(Buffer.from('2.0.0'));
 
     mockClackConfirm.mockResolvedValue(true);
     mockExecSync.mockReturnValueOnce(Buffer.from(''));
 
     await checkAndUpdatePackage(packageName);
 
-    expect(mockExecSync).toHaveBeenCalledWith(
-      `npm list ${packageName}`,
-      expect.objectContaining({ cwd: expect.any(String) })
+    expect(mockFs.readFileSync).toHaveBeenCalledWith(
+      path.resolve('node_modules', packageName, 'package.json'),
+      'utf8'
     );
 
     expect(mockExecSync).toHaveBeenCalledWith(
@@ -292,15 +292,13 @@ describe('checkAndUpdatePackage', () => {
   it('should not update package when current version is same as latest version', async () => {
     const packageName = 'test-package';
 
-    mockExecSync
-      .mockReturnValueOnce(Buffer.from('test-package@1.0.0'))
-      .mockReturnValueOnce(Buffer.from('1.0.0'));
+    mockExecSync.mockReturnValueOnce(Buffer.from('1.0.0'));
 
     await checkAndUpdatePackage(packageName);
 
-    expect(mockExecSync).toHaveBeenCalledWith(
-      `npm list ${packageName}`,
-      expect.objectContaining({ cwd: expect.any(String) })
+    expect(mockFs.readFileSync).toHaveBeenCalledWith(
+      path.resolve('node_modules', packageName, 'package.json'),
+      'utf8'
     );
 
     expect(mockExecSync).toHaveBeenCalledWith(
@@ -314,9 +312,7 @@ describe('checkAndUpdatePackage', () => {
   it('should not update package when user declines the update', async () => {
     const packageName = 'test-package';
 
-    mockExecSync
-      .mockReturnValueOnce(Buffer.from('test-package@1.0.0'))
-      .mockReturnValueOnce(Buffer.from('2.0.0'));
+    mockExecSync.mockReturnValueOnce(Buffer.from('2.0.0'));
 
     mockClackConfirm.mockResolvedValue(false);
 
@@ -330,14 +326,13 @@ describe('checkAndUpdatePackage', () => {
     );
   });
 
-  it('should handle npm list error and reinstall package', async () => {
+  it('should install templates when the installed manifest is missing', async () => {
     const packageName = 'test-package';
 
-    mockExecSync
-      .mockImplementationOnce(() => {
-        throw new Error('Package not found');
-      })
-      .mockReturnValueOnce(Buffer.from(''));
+    mockFs.readFileSync.mockImplementationOnce(() => {
+      throw new Error('Package not found');
+    });
+    mockExecSync.mockReturnValueOnce(Buffer.from(''));
 
     await checkAndUpdatePackage(packageName);
 
@@ -372,21 +367,20 @@ describe('checkAndUpdatePackage', () => {
     consoleSpy.mockRestore();
   });
 
-  it('should handle version parsing when npm list output format is different', async () => {
+  it('should compare the full prerelease version from the manifest', async () => {
     const packageName = 'test-package';
 
-    mockExecSync
-      .mockReturnValueOnce(Buffer.from('└── test-package@1.0.0'))
-      .mockReturnValueOnce(Buffer.from('2.0.0'));
+    mockFs.readFileSync.mockReturnValue('{"version":"1.0.0-beta.1"}');
+    mockExecSync.mockReturnValueOnce(Buffer.from('1.0.0-beta.2'));
 
     mockClackConfirm.mockResolvedValue(true);
     mockExecSync.mockReturnValueOnce(Buffer.from(''));
 
     await checkAndUpdatePackage(packageName);
 
-    expect(mockExecSync).toHaveBeenCalledWith(
-      `npm list ${packageName}`,
-      expect.objectContaining({ cwd: expect.any(String) })
+    expect(mockFs.readFileSync).toHaveBeenCalledWith(
+      path.resolve('node_modules', packageName, 'package.json'),
+      'utf8'
     );
 
     expect(mockExecSync).toHaveBeenCalledWith(
@@ -395,21 +389,20 @@ describe('checkAndUpdatePackage', () => {
     );
   });
 
-  it('should handle empty version string from npm list', async () => {
+  it('should handle a missing version field in the installed manifest', async () => {
     const packageName = 'test-package';
 
-    mockExecSync
-      .mockReturnValueOnce(Buffer.from('test-package'))
-      .mockReturnValueOnce(Buffer.from('2.0.0'));
+    mockFs.readFileSync.mockReturnValue('{}');
+    mockExecSync.mockReturnValueOnce(Buffer.from('2.0.0'));
 
     mockClackConfirm.mockResolvedValue(true);
     mockExecSync.mockReturnValueOnce(Buffer.from(''));
 
     await checkAndUpdatePackage(packageName);
 
-    expect(mockExecSync).toHaveBeenCalledWith(
-      `npm list ${packageName}`,
-      expect.objectContaining({ cwd: expect.any(String) })
+    expect(mockFs.readFileSync).toHaveBeenCalledWith(
+      path.resolve('node_modules', packageName, 'package.json'),
+      'utf8'
     );
 
     expect(mockExecSync).toHaveBeenCalledWith(
@@ -418,7 +411,10 @@ describe('checkAndUpdatePackage', () => {
     );
   });
 
-  it('should handle error when npm list error', async () => {
+  it('should report npm install errors for a missing template package', async () => {
+    mockFs.readFileSync.mockImplementationOnce(() => {
+      throw new Error('missing manifest');
+    });
     const packageName = 'test-package';
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -571,12 +567,15 @@ describe('template and framework config helpers', () => {
     mockFs.statSync.mockImplementation((itemPath: any) => ({
       isDirectory: () => !String(itemPath).includes('plain-file')
     }));
-    mockGetProjectConfig.mockImplementation((projectPath: any) => ({
-      name:
-        path.basename(String(projectPath)) === 'hello'
-          ? 'Hello World'
-          : 'Ignored'
-    }) as any);
+    mockGetProjectConfig.mockImplementation(
+      (projectPath: any) =>
+        ({
+          name:
+            path.basename(String(projectPath)) === 'hello'
+              ? 'Hello World'
+              : 'Ignored'
+        }) as any
+    );
 
     expect(getTemplateInstances(templatesPath)).toEqual([
       { path: helloTemplatePath, title: 'Hello World' }
@@ -651,7 +650,7 @@ describe('template and framework config helpers', () => {
     expect(prepareTemplateItems()).toEqual([
       {
         label: 'Hello World',
-        value: path.join(tmpPath, 'hello'),
+        value: path.resolve('node_modules', 'esa-template', 'src', 'hello'),
         hint: 'Starter',
         children: []
       }
@@ -661,8 +660,10 @@ describe('template and framework config helpers', () => {
 
 describe('project creation helpers', () => {
   it('should install and build template dependencies when package.json has build script', async () => {
-    mockFs.existsSync.mockImplementation((target: any) =>
-      String(target).endsWith('package.json') || String(target).endsWith('dist')
+    mockFs.existsSync.mockImplementation(
+      (target: any) =>
+        String(target).endsWith('package.json') ||
+        String(target).endsWith('dist')
     );
     mockFs.statSync.mockReturnValue({ isDirectory: () => true } as any);
     mockFs.readFileSync.mockImplementation((target: any) => {
@@ -673,14 +674,25 @@ describe('project creation helpers', () => {
     });
     mockGetProjectConfig.mockReturnValue({ name: 'demo' } as any);
 
-    await preInstallDependencies(demoPath);
+    vi.stubEnv('ESA_ACCESS_KEY_SECRET', 'test-only');
+    try {
+      await preInstallDependencies(demoPath);
+    } finally {
+      vi.unstubAllEnvs();
+    }
 
     expect(mockExecSync).toHaveBeenCalledWith('npm install', {
       stdio: 'inherit',
+      env: expect.not.objectContaining({
+        ESA_ACCESS_KEY_SECRET: expect.anything()
+      }),
       cwd: demoPath
     });
     expect(mockExecSync).toHaveBeenCalledWith('npm run build', {
       stdio: 'inherit',
+      env: expect.not.objectContaining({
+        ESA_ACCESS_KEY_SECRET: expect.anything()
+      }),
       cwd: demoPath
     });
     expect(mockUpdateProjectConfigFile).toHaveBeenCalledWith(
@@ -709,12 +721,9 @@ describe('project creation helpers', () => {
       template: { path: helloTemplatePath, title: 'demo' },
       targetPath: demoPath
     });
-    expect(mockFs.copy).toHaveBeenCalledWith(
-      helloTemplatePath,
-      demoPath
-    );
+    expect(mockFs.copy).toHaveBeenCalledWith(helloTemplatePath, demoPath);
     expect(mockUpdateProjectConfigFile).toHaveBeenCalledWith(
-      { name: 'demo', entry: 'index.ts' },
+      { name: 'demo' },
       demoPath
     );
   });
@@ -759,6 +768,7 @@ describe('post scaffold helpers', () => {
       ['npm', 'install'],
       expect.objectContaining({
         cwd: demoPath,
+        inheritEnv: false,
         startText: 'Installing dependencies'
       })
     );
@@ -773,10 +783,7 @@ describe('post scaffold helpers', () => {
     ] as any);
     mockFs.existsSync.mockImplementation((target: any) => {
       const value = String(target);
-      return (
-        value.endsWith('vite.config.js') ||
-        value.endsWith('route-1.ts')
-      );
+      return value.endsWith('vite.config.js') || value.endsWith('route-1.ts');
     });
 
     await expect(
@@ -903,24 +910,45 @@ describe('git, build, and deploy helpers', () => {
     );
   });
 
-  it('should skip build for template projects', async () => {
-    await buildProject({ name: 'demo', template: 'Hello World' });
-
-    expect(execCommand).not.toHaveBeenCalled();
+  it('should select only the requested framework when --yes supplies template defaults', () => {
+    const params = getInitParamsFromArgv({
+      name: 'demo',
+      yes: true,
+      framework: 'react',
+      _: [],
+      $0: ''
+    });
+    expect(params.framework).toBe('react');
+    expect(params.template).toBeUndefined();
   });
 
-  it('should build framework projects', async () => {
+  it('should reuse the install performed when adding esa-cli', async () => {
+    await installDependencies({
+      name: 'demo',
+      framework: 'react',
+      installEsaCli: true
+    });
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it('should persist an implicit template build while preserving its pnpm install', async () => {
     vi.spyOn(process, 'cwd').mockReturnValue(workspacePath);
-
-    await buildProject({ name: 'demo', framework: 'react' });
-
-    expect(execCommand).toHaveBeenCalledWith(
-      ['npm', 'run', 'build'],
-      expect.objectContaining({
-        cwd: demoPath,
-        startText: 'Building project'
-      })
+    mockFs.existsSync.mockImplementation((file: any) =>
+      String(file).endsWith('package.json')
     );
+    mockFs.readFileSync.mockReturnValue('{"scripts":{"build":"vite build"}}');
+    mockGetProjectConfig.mockReturnValue({
+      name: 'starter',
+      installCommand: 'pnpm install --frozen-lockfile',
+      assets: { directory: 'dist' }
+    });
+    await initializeProject(helloTemplatePath, 'demo');
+    expect(mockUpdateProjectConfigFile).toHaveBeenCalledWith(
+      { name: 'demo', buildCommand: 'pnpm run build' },
+      demoPath
+    );
+    expect(mockExecSync).not.toHaveBeenCalled();
   });
 
   it('should skip deploy when deploy flag is false', async () => {
@@ -935,13 +963,12 @@ describe('git, build, and deploy helpers', () => {
 
     await deployProject({ name: 'demo', deploy: true });
 
-    expect(mockCommitAndDeployVersion).toHaveBeenCalledWith(
-      'demo',
-      undefined,
-      undefined,
-      'Init project',
-      demoPath,
-      'production'
-    );
+    expect(mockCommitAndDeployVersion).toHaveBeenCalledWith({
+      name: 'demo',
+      root: demoPath,
+      description: 'Init project',
+      environment: 'production',
+      projectConfig: {}
+    });
   });
 });

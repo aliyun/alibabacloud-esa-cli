@@ -123,7 +123,8 @@ async function waitForPlatforms() {
 
 assert(
   Array.isArray(platforms) &&
-    platforms.every((os) => ['macos-latest', 'windows-latest'].includes(os)),
-  'Expected a JSON array of selected macOS or Windows platforms'
+    (platforms.length === 0 ||
+      (platforms.length === 1 && platforms[0] === 'windows-latest')),
+  'Expected [] or ["windows-latest"] for PR platform checks'
 );
 if (platforms.length) await waitForPlatforms();

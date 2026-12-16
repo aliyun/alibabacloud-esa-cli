@@ -420,17 +420,6 @@ const mockGlobal = () => {
       }
     };
   });
-
-  vi.mock('../src/commands/commit/prodBuild.ts', async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('../src/commands/commit/prodBuild.ts')
-      >();
-    return {
-      ...actual,
-      default: vi.fn()
-    };
-  });
 };
 
 mockGlobal();

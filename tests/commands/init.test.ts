@@ -63,7 +63,6 @@ vi.mock('../../src/commands/init/helper.js', () => ({
   installESACli: vi.fn().mockResolvedValue(undefined),
   updateConfigFile: vi.fn().mockResolvedValue(undefined),
   initGit: vi.fn().mockResolvedValue(true),
-  buildProject: vi.fn().mockResolvedValue(undefined),
   deployProject: vi.fn().mockResolvedValue(undefined)
 }));
 
@@ -154,8 +153,8 @@ describe('handleInit', () => {
     await handleInit({ _: [], $0: '' });
 
     expect(promptParameter).not.toHaveBeenCalled();
-    expect(helper.buildProject).toHaveBeenCalled();
-    expect(helper.deployProject).toHaveBeenCalled();
+    expect(helper.installDependencies).not.toHaveBeenCalled();
+    expect(helper.deployProject).toHaveBeenCalledTimes(1);
   });
 
   it('should not prompt for deploy when deploy is false', async () => {
@@ -169,7 +168,7 @@ describe('handleInit', () => {
     await handleInit({ _: [], $0: '' });
 
     expect(promptParameter).not.toHaveBeenCalled();
-    expect(helper.buildProject).not.toHaveBeenCalled();
+    expect(helper.installDependencies).toHaveBeenCalledTimes(1);
     expect(helper.deployProject).not.toHaveBeenCalled();
   });
 
@@ -183,15 +182,14 @@ describe('handleInit', () => {
 
     await handleInit({ _: [], $0: '' });
 
-    expect(helper.buildProject).not.toHaveBeenCalled();
+    expect(helper.installDependencies).toHaveBeenCalledTimes(1);
     expect(helper.deployProject).not.toHaveBeenCalled();
   });
 
   it('should call displayDeploySuccess after successful deploy', async () => {
     const helper = await import('../../src/commands/init/helper.js');
-    const { displayDeploySuccess } = await import(
-      '../../src/commands/common/utils.js'
-    );
+    const { displayDeploySuccess } =
+      await import('../../src/commands/common/utils.js');
     vi.mocked(helper.getInitParamsFromArgv).mockReturnValue({
       name: 'my-app',
       deploy: true

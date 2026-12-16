@@ -1,4 +1,9 @@
+import { createHash } from 'node:crypto';
 import {
+  existsSync,
+  linkSync,
+  readFileSync,
+  readdirSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -7,14 +12,19 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
 import toml from '@iarna/toml';
+import AdmZip from 'adm-zip';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+
+import { readToolchain } from '../../src/build/toolchain';
 import {
   fixtureKey,
   fixtureSecret,
   startCloudFixture
 } from '../fixtures/cloud';
 import { runCliProcess } from '../support/cli-process';
+
 import { runCli, CLI_BIN } from './helper';
 
 const FULL_CONFIG = {
@@ -74,6 +84,992 @@ async function readConfig(cwd = projectDir) {
   expect(result.exitCode).toBe(0);
   return JSON.parse(result.stdout);
 }
+
+describe('offline build planning and project configuration', () => {
+  function cli(...args: string[]) {
+    return runCli(args, {
+      cwd: projectDir,
+      env: { HOME: home, BuildCommand: 'ignored-env', Framework: 'nextjs' }
+    });
+  }
+
+  const request = {
+    schemaVersion: 1,
+    buildId: 'sample',
+    projectDir: '.',
+    sourceOrigin: 'git',
+    contentKind: 'source',
+    console: { buildCommand: 'from-console', installCommand: 'from-console' }
+  };
+
+  it.each([true, false])(
+    'does not deploy FC files found in a cloud upload (complete pair: %s)',
+    async (complete) => {
+      mkdirSync(join(projectDir, 'fc'));
+      writeFileSync(join(projectDir, 'fc/conf.jsonc'), '{}');
+      if (complete) writeFileSync(join(projectDir, 'fc/code.zip'), 'uploaded');
+      writeFileSync(join(projectDir, 'index.html'), 'site');
+      writeFileSync(
+        join(projectDir, 'input.json'),
+        JSON.stringify({
+          ...request,
+          sourceOrigin: 'upload',
+          contentKind: 'assets',
+          console: {},
+          detectedDefaults: { assetsDirectory: '.' },
+          capabilities: { efc: true }
+        })
+      );
+      const result = await cli('build', '--request', 'input.json');
+      expect(result.exitCode, result.stderr).toBe(0);
+      const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+      expect(zip.readAsText('assets/index.html')).toBe('site');
+      expect(
+        zip
+          .getEntries()
+          .filter((file) => !file.isDirectory)
+          .map((file) => file.entryName)
+      ).toEqual(['assets/index.html']);
+    }
+  );
+
+  it('keeps an explicitly prebuilt FC pair for local CLI users', async () => {
+    mkdirSync(join(projectDir, 'fc'));
+    writeFileSync(join(projectDir, 'fc/conf.jsonc'), '{}');
+    writeFileSync(join(projectDir, 'fc/code.zip'), 'prebuilt');
+    writeFileSync(join(projectDir, 'index.html'), 'site');
+    const result = await cli('build', '--prebuilt', '--assets', '.');
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+    expect(zip.readAsText('fc/code.zip')).toBe('prebuilt');
+    expect(zip.readAsText('fc/conf.jsonc')).toBe('{}');
+    expect(zip.getEntry('assets/fc/code.zip')).toBeNull();
+  });
+
+  it('pins tools for planning without installing and keeps job inputs out of static assets', async () => {
+    const defaults = readToolchain();
+    const specified = structuredClone(defaults);
+    specified.tools.pcg.version = '0.2.1-beta.4';
+    specified.tools.pcg.integrity =
+      'sha512-X9in7mdu7PPwJpgfk4SceHMoA+iiYQSY3y+4eCHFsx1V9K+GT9KQiyhEf0n9Op8pCr3sqY7OBZUPemRHMp8hPA==';
+    const file = join(projectDir, 'tools.json');
+    writeFileSync(file, JSON.stringify(specified));
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      JSON.stringify({
+        dependencies: { next: '15.0.0' },
+        scripts: { build: 'next build' }
+      })
+    );
+    writeFileSync(join(projectDir, 'esa.jsonc'), '{"framework":"nextjs"}');
+    const original = await cli('build', '--plan');
+    expect(original.exitCode, original.stderr).toBe(0);
+    expect(JSON.parse(original.stdout).tools).toEqual({
+      pcg: defaults.tools.pcg
+    });
+    const planned = await cli('build', '--plan', '--toolchain', 'tools.json');
+    expect(planned.exitCode, planned.stderr).toBe(0);
+    expect(JSON.parse(planned.stdout).tools).toEqual({
+      pcg: specified.tools.pcg
+    });
+    expect(existsSync(join(projectDir, 'node_modules'))).toBe(false);
+    expect(existsSync(join(home, '.esa/tools'))).toBe(false);
+
+    const requestFile = join(projectDir, 'request.json');
+    writeFileSync(
+      requestFile,
+      JSON.stringify({ ...request, contentKind: 'assets' })
+    );
+    linkSync(file, join(projectDir, 'alias.json'));
+    writeFileSync(join(projectDir, 'index.html'), 'static');
+    const built = await cli(
+      'build',
+      '--prebuilt',
+      '--assets',
+      '.',
+      '--request',
+      'request.json',
+      '--toolchain',
+      'tools.json'
+    );
+    expect(built.exitCode, built.stderr).toBe(0);
+    const out = join(projectDir, '.esa/build');
+    expect(
+      JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')).tools
+    ).toEqual({});
+    const zip = new AdmZip(join(out, 'index.zip'));
+    for (const name of ['alias.json', 'tools.json', 'request.json'])
+      expect(zip.getEntry('assets/' + name)).toBeNull();
+    expect(zip.readAsText('assets/index.html')).toBe('static');
+    expect(existsSync(join(home, '.esa/tools'))).toBe(false);
+  });
+
+  it('rejects aliases between the toolchain and the managed output before modifying either', async () => {
+    const text = JSON.stringify(readToolchain());
+    const file = join(projectDir, 'tools.json');
+    writeFileSync(file, text);
+    mkdirSync(join(projectDir, 'out'));
+    writeFileSync(join(projectDir, 'index.html'), 'page');
+    for (const [target, mode] of [
+      ['plan.json', ['--plan']],
+      ['result.json', []]
+    ] as const) {
+      linkSync(file, join(projectDir, 'out', target));
+      const result = await cli(
+        'build',
+        ...mode,
+        '--assets',
+        '.',
+        '--toolchain',
+        'tools.json',
+        '--out-dir',
+        'out'
+      );
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('overwrite');
+      expect(readFileSync(file, 'utf8')).toBe(text);
+    }
+  });
+
+  it('plans the legacy SSR fallback and skips PCG for a Nuxt generate command', async () => {
+    writeFileSync(
+      join(projectDir, 'tools.json'),
+      JSON.stringify(readToolchain())
+    );
+    writeFileSync(
+      join(projectDir, 'job.json'),
+      JSON.stringify({
+        ...request,
+        console: {},
+        capabilities: { efc: true }
+      })
+    );
+    writeFileSync(join(projectDir, 'nuxt.config.ts'), 'export default {}');
+    for (const [command, needsPcg] of [
+      ['nuxt build', true],
+      ['nuxt generate', false]
+    ] as const) {
+      writeFileSync(
+        join(projectDir, 'package.json'),
+        JSON.stringify({
+          dependencies: { nuxt: '4.0.0' },
+          scripts: { build: command }
+        })
+      );
+      const result = await cli(
+        'build',
+        '--plan',
+        '--request',
+        'job.json',
+        '--toolchain',
+        'tools.json'
+      );
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(Boolean(JSON.parse(result.stdout).tools.pcg)).toBe(needsPcg);
+    }
+  });
+
+  it('runs cloud static commands on a copy without either job input or its hard link', async () => {
+    writeFileSync(
+      join(projectDir, 'tools.json'),
+      JSON.stringify(readToolchain())
+    );
+    linkSync(join(projectDir, 'tools.json'), join(projectDir, 'another.json'));
+    writeFileSync(join(projectDir, 'package.json'), '{"name":"static"}');
+    writeFileSync(
+      join(projectDir, 'job.json'),
+      JSON.stringify({
+        ...request,
+        console: {
+          framework: 'Others',
+          installCommand: '',
+          buildCommand: 'node build.cjs',
+          assetsDirectory: 'dist'
+        }
+      })
+    );
+    writeFileSync(
+      join(projectDir, 'build.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "if (['tools.json','another.json','job.json'].some(f => fs.existsSync(f))) process.exit(83);",
+        "fs.mkdirSync('dist'); fs.writeFileSync('dist/index.html','once');"
+      ].join('\n')
+    );
+    const result = await cli(
+      'build',
+      '--request',
+      'job.json',
+      '--toolchain',
+      'tools.json'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Starting build:');
+    expect(result.stdout).toContain('Copying assets directory: dist');
+    expect(result.stdout).not.toContain('node build.cjs');
+    expect(result.stdout).not.toContain('using pcg build path.');
+    expect(existsSync(join(projectDir, 'dist'))).toBe(false);
+    expect(
+      new AdmZip(join(projectDir, '.esa/build/index.zip')).readAsText(
+        'assets/index.html'
+      )
+    ).toBe('once');
+  });
+
+  it('reports completed handler routes and packaging from a cloud request', async () => {
+    mkdirSync(join(projectDir, 'api'));
+    writeFileSync(join(projectDir, 'api/users.ts'), 'export default () => new Response("ok");');
+    writeFileSync(join(projectDir, 'job.json'), JSON.stringify({ ...request, console: {}, capabilities: { efc: true } }));
+    const result = await cli('build', '--request', 'job.json');
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain('No backend framework but /api/ has FC handler files');
+    expect(result.stdout).toContain('fc-bundle finished: 1 routes');
+    expect(result.stdout).toContain('FC handlers zip created:');
+    expect(result.stdout).toContain('Backend conf.jsonc created:');
+    expect(result.stdout).not.toContain('Detected backend project');
+  });
+
+  it('detects a mixed project without running scripts or narrowing the saved preset', async () => {
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      JSON.stringify({
+        name: 'mixed',
+        dependencies: { vite: '6', express: '5' },
+        scripts: {
+          build: `node -e "require('fs').writeFileSync('unexpected', '1')"`
+        }
+      })
+    );
+    writeFileSync(
+      join(projectDir, 'server.js'),
+      'throw new Error("do not execute");'
+    );
+    const before = await cli('build', '--plan');
+    expect(before.exitCode, before.stderr).toBe(0);
+    const plan = JSON.parse(before.stdout);
+    expect(plan.tasks).toEqual(
+      expect.arrayContaining(['application', 'backend'])
+    );
+    expect(plan.build.command).toBe('npm run build');
+    expect((await cli('config', 'init')).exitCode).toBe(0);
+    expect(readdirSync(projectDir).sort()).toEqual([
+      'package.json',
+      'server.js'
+    ]);
+    const result = await cli('config', 'init', '--yes', '--name', 'mixed');
+    expect(result.exitCode, result.stderr).toBe(0);
+    const configPath = join(projectDir, 'esa.jsonc');
+    const config = readFileSync(configPath, 'utf8');
+    expect(JSON.parse(config).name).toBe('mixed');
+    expect(JSON.parse(config).framework).toBeUndefined();
+    const after = await cli('build', '--plan');
+    expect(JSON.parse(after.stdout).tasks).toEqual(plan.tasks);
+    expect(JSON.parse(after.stdout).frameworks).toEqual(plan.frameworks);
+    expect(
+      (await cli('config', 'init', '--yes', '--name', 'changed')).exitCode
+    ).toBe(1);
+    expect(readFileSync(configPath, 'utf8')).toBe(config);
+    expect(existsSync(join(projectDir, 'unexpected'))).toBe(false);
+  });
+
+  it('resolves explicit overrides without changing a request or exposing sensitive commands', async () => {
+    const file = join(projectDir, 'esa.jsonc');
+    const config = JSON.stringify({
+      framework: 'Others',
+      buildCommand: 'from-project',
+      minify: true
+    });
+    writeFileSync(file, config);
+    writeFileSync(join(projectDir, 'input.json'), JSON.stringify(request));
+    const result = await cli(
+      'build',
+      '--plan',
+      '--request',
+      'input.json',
+      '--out-dir',
+      'output',
+      '--no-minify',
+      '--no-bundle',
+      '--build-command',
+      'TOKEN=not-for-logs npm run debug'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout + result.stderr).not.toContain('not-for-logs');
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      buildId: 'sample',
+      schemaVersion: 1,
+      minify: false,
+      skipFunctionBuild: true,
+      build: { source: 'cli', command: '[redacted]' },
+      install: { source: 'console', command: 'from-console' },
+      overrides: { buildCommand: 'config', minify: 'config' }
+    });
+    expect(readFileSync(join(projectDir, 'output/plan.json'), 'utf8')).toBe(
+      result.stdout
+    );
+    expect(readFileSync(file, 'utf8')).toBe(config);
+    expect(readFileSync(join(projectDir, 'input.json'), 'utf8')).toBe(
+      JSON.stringify(request)
+    );
+    const empty = await cli(
+      'build',
+      '--request',
+      'input.json',
+      '--plan',
+      '--build-command',
+      ''
+    );
+    expect(JSON.parse(empty.stdout).build).toMatchObject({
+      command: '',
+      source: 'cli'
+    });
+  });
+
+  it('keeps explicit roots separate and skips application commands for prebuilt assets', async () => {
+    mkdirSync(join(projectDir, 'child'));
+    writeFileSync(
+      join(projectDir, 'esa.jsonc'),
+      JSON.stringify({ buildCommand: 'parent-build' })
+    );
+    writeFileSync(join(projectDir, 'input.json'), JSON.stringify(request));
+    const result = await cli(
+      'build',
+      'worker.js',
+      '--request',
+      'input.json',
+      '--root',
+      'child',
+      '--plan',
+      '--prebuilt',
+      '-a',
+      'public'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      projectDir: 'child',
+      installRoot: 'child',
+      erEntry: 'worker.js',
+      tasks: ['assets', 'er'],
+      assetsDirectory: 'public',
+      prebuilt: true,
+      install: { required: false, command: '' },
+      build: { command: '' },
+      overrides: { projectDir: 'request' }
+    });
+    expect(readdirSync(join(projectDir, 'child'))).toEqual([]);
+  });
+
+  it('fails without prompting or creating project settings when inputs are missing', async () => {
+    const result = await cli('build');
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('esa config init');
+    expect(result.stderr).not.toContain('at file:');
+    expect(readdirSync(projectDir)).toEqual(['.esa']);
+    expect(readdirSync(join(projectDir, '.esa/build'))).toEqual([
+      'result.json'
+    ]);
+    expect(
+      JSON.parse(
+        readFileSync(join(projectDir, '.esa/build/result.json'), 'utf8')
+      )
+    ).toMatchObject({
+      status: 'failed',
+      error: { stage: 'configuration' }
+    });
+  });
+
+  it('runs each project command once, uses the original settings and bundles a generated TS entry', async () => {
+    writeFileSync(join(projectDir, 'package.json'), '{"name":"sample"}');
+    writeFileSync(
+      join(projectDir, 'prepare.cjs'),
+      `
+      const fs=require('fs');
+      if (process.env.ESA_ACCESS_KEY_SECRET || process.env.RWASign) process.exit(91);
+      fs.appendFileSync('steps',process.argv[2]+'\\n');
+      if (process.argv[2] === 'install') fs.writeFileSync('esa.jsonc','{}');
+      else {
+        fs.mkdirSync('dist');
+        fs.writeFileSync('dist/index.html','welcome');
+        fs.writeFileSync('edge.ts','const msg:string="hello"; export default {fetch(){return new Response(msg)}}');
+      }
+    `
+    );
+    writeFileSync(
+      join(projectDir, 'esa.jsonc'),
+      JSON.stringify({
+        installCommand: 'node prepare.cjs install',
+        buildCommand: 'node prepare.cjs build',
+        assets: {
+          directory: 'dist',
+          notFoundStrategy: 'singlePageApplication',
+          htmlHandling: 'auto'
+        },
+        entry: 'edge.ts',
+        edgeFunctionFirst: ['/x/%2A', '/literal/\\*', '/edge/*']
+      })
+    );
+    const result = await runCli(['build'], {
+      cwd: projectDir,
+      env: {
+        HOME: home,
+        ESA_ACCESS_KEY_SECRET: 'not-for-child',
+        RWASign: 'test'
+      }
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(readFileSync(join(projectDir, 'steps'), 'utf8')).toBe(
+      'install\nbuild\n'
+    );
+    const output = join(projectDir, '.esa/build');
+    const bytes = readFileSync(join(output, 'index.zip'));
+    const zip = new AdmZip(bytes);
+    expect(zip.readAsText('assets/index.html')).toBe('welcome');
+    expect(zip.readAsText('routine/index.js')).toContain('hello');
+    const report = JSON.parse(
+      readFileSync(join(output, 'result.json'), 'utf8')
+    );
+    expect(report).toMatchObject({
+      schemaVersion: 1,
+      status: 'success',
+      artifact: {
+        path: 'index.zip',
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex')
+      },
+      versionOptions: {
+        ConfOptions: {
+          NotFoundStrategy: 'SinglePageApplication',
+          HtmlHandling: 'auto',
+          EdgeFunctionFirst: ['/x/%2A', '/literal/%2A', '/edge/*']
+        }
+      }
+    });
+    expect(JSON.stringify(report)).not.toContain('prepare.cjs');
+  });
+
+  it('packages prebuilt assets without recursive output and drops the old ZIP after a quota failure', async () => {
+    const manifest = {
+      ...request,
+      console: { buildCommand: 'exit 87' },
+      limits: { maxAssetFiles: 1, maxSingleAssetBytes: 4 }
+    };
+    writeFileSync(join(projectDir, 'job.json'), JSON.stringify(manifest));
+    writeFileSync(join(projectDir, 'index.html'), 'page');
+    writeFileSync(join(projectDir, '.env.local'), 'private');
+    const args = [
+      'build',
+      '--request',
+      'job.json',
+      '--prebuilt',
+      '--assets',
+      '.',
+      '--out-dir',
+      'out'
+    ];
+    const result = await cli(...args);
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zipPath = join(projectDir, 'out/index.zip');
+    expect(
+      new AdmZip(zipPath)
+        .getEntries()
+        .filter((e) => !e.isDirectory)
+        .map((e) => e.entryName)
+    ).toEqual(['assets/index.html']);
+    writeFileSync(
+      join(projectDir, 'job.json'),
+      JSON.stringify({
+        ...manifest,
+        buildId: 'second',
+        limits: { maxAssetFiles: 0 }
+      })
+    );
+    const failed = await cli(...args);
+    expect(failed.exitCode).toBe(1);
+    expect(existsSync(zipPath)).toBe(false);
+    expect(
+      JSON.parse(readFileSync(join(projectDir, 'out/result.json'), 'utf8'))
+    ).toMatchObject({
+      buildId: 'second',
+      status: 'failed',
+      error: { stage: 'package', code: 'QUOTA_EXCEEDED' }
+    });
+  });
+
+  it('honors explicit empty commands and --no-bundle without silently skipping a missing entry', async () => {
+    const source =
+      'export default { fetch() { return new Response("original"); } };\n';
+    writeFileSync(join(projectDir, 'worker.js'), source);
+    writeFileSync(join(projectDir, 'package.json'), '{"name":"er"}');
+    writeFileSync(
+      join(projectDir, 'esa.jsonc'),
+      JSON.stringify({ installCommand: 'exit 27', buildCommand: 'exit 42' })
+    );
+    const flags = [
+      '--install-command',
+      '',
+      '--build-command',
+      '',
+      '--no-bundle',
+      '--minify'
+    ];
+    const ok = await cli('build', 'worker.js', ...flags);
+    expect(ok.exitCode, ok.stderr).toBe(0);
+    const dir = join(projectDir, '.esa/build');
+    expect(
+      new AdmZip(join(dir, 'index.zip')).readAsText('routine/index.js')
+    ).toBe(source);
+    expect((await cli('build', 'missing.js', ...flags)).exitCode).toBe(1);
+    expect(
+      JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).error.code
+    ).toBe('ARTIFACTS_NOT_FOUND');
+    expect(existsSync(join(dir, 'index.zip'))).toBe(false);
+  });
+
+  it('stops at a failed install and preserves the original status', async () => {
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      '{"name":"failed-install"}'
+    );
+    const result = await cli(
+      'build',
+      '--assets',
+      'dist',
+      '--install-command',
+      'node -e "process.exit(27)"',
+      '--build-command',
+      'node -e "process.exit(42)"'
+    );
+    expect(result.exitCode).toBe(27);
+    const dir = join(projectDir, '.esa/build');
+    const report = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
+    expect(report.error).toMatchObject({
+      code: 'INSTALL_FAILED',
+      exitCode: 27,
+      stage: 'install'
+    });
+    expect(
+      report.stages.map((item: { name: string }) => item.name)
+    ).not.toContain('build');
+    expect(existsSync(join(dir, 'index.zip'))).toBe(false);
+  });
+
+  it('keeps dollar sequences literal in TypeScript backend path aliases', async () => {
+    mkdirSync(join(projectDir, 'parts'));
+    mkdirSync(join(projectDir, 'public'));
+    writeFileSync(join(projectDir, 'public/index.html'), 'page');
+    writeFileSync(
+      join(projectDir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: { paths: { '@app/*': ['./parts/*'] } }
+      })
+    );
+    writeFileSync(
+      join(projectDir, 'parts/$&status.ts'),
+      'export const message = "ok";'
+    );
+    writeFileSync(
+      join(projectDir, 'server.ts'),
+      'import { message } from "@app/$&status"; export default () => message;'
+    );
+
+    const result = await cli(
+      'build',
+      '--backend-entry',
+      'server.ts',
+      '--assets',
+      'public'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+    const code = new AdmZip(zip.readFile('fc/code.zip')!);
+    expect(code.getEntry('.ts-build/parts/$&status.js')).toBeTruthy();
+    expect(code.readAsText('.ts-build/server.js')).toContain(
+      './parts/$&status.js'
+    );
+  });
+
+  it('packages both the backend and static files and rejects a missing backend on rebuild', async () => {
+    writeFileSync(join(projectDir, 'index.html'), 'page');
+    writeFileSync(
+      join(projectDir, 'server.js'),
+      'throw new Error("never run")'
+    );
+    const result = await cli(
+      'build',
+      '--backend-entry',
+      'server.js',
+      '--assets',
+      '.'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    const dir = join(projectDir, '.esa/build');
+    const zip = new AdmZip(join(dir, 'index.zip'));
+    expect(zip.readAsText('assets/index.html')).toBe('page');
+    expect(JSON.parse(zip.readAsText('fc/conf.jsonc')).entrypoint).toEqual([
+      'node',
+      '__efc_runtime-bootstrap.mjs'
+    ]);
+    const code = new AdmZip(zip.readFile('fc/code.zip')!);
+    for (const file of [
+      'start.mjs',
+      '__efc_runtime-bootstrap.mjs',
+      '__efc_runtime-hooks.cjs'
+    ])
+      expect(code.getEntry(file)).toBeTruthy();
+    expect(
+      (await cli('build', '--backend-entry', 'missing.js', '--assets', '.'))
+        .exitCode
+    ).toBe(1);
+    expect(
+      JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).error.code
+    ).toBe('BUILD_FAILED');
+    expect(existsSync(join(dir, 'index.zip'))).toBe(false);
+  });
+
+  it('requires an explicit EFC capability for cloud builds and preserves source configuration', async () => {
+    mkdirSync(join(projectDir, 'api'));
+    mkdirSync(join(projectDir, 'public'));
+    writeFileSync(join(projectDir, 'public/index.html'), 'public');
+    writeFileSync(
+      join(projectDir, 'api/check.ts'),
+      'export default function check(){return new Response("ok")}'
+    );
+    const file = join(projectDir, 'job.json');
+    const conf = join(projectDir, 'esa.jsonc');
+    const source = JSON.stringify({
+      framework: null,
+      assets: { directory: 'public' }
+    });
+    writeFileSync(conf, source);
+    const build = async (efc?: boolean) => {
+      writeFileSync(
+        file,
+        JSON.stringify({ ...request, console: {}, capabilities: { efc } })
+      );
+      return cli('build', '--request', 'job.json');
+    };
+    const zipFile = join(projectDir, '.esa/build/index.zip');
+    for (const capability of [false, undefined, true]) {
+      const result = await build(capability);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const zip = new AdmZip(zipFile);
+      expect(zip.readAsText('assets/index.html')).toBe('public');
+      expect(!!zip.getEntry('fc/code.zip')).toBe(!!capability);
+      expect(readFileSync(conf, 'utf8')).toBe(source);
+    }
+    writeFileSync(
+      conf,
+      JSON.stringify({
+        regionFunction: { entry: 'server.js' },
+        assets: { directory: 'public' }
+      })
+    );
+    expect((await build(false)).exitCode).toBe(1);
+    expect(existsSync(zipFile)).toBe(false);
+  });
+
+  it('invalidates earlier output on a parse error and never overwrites an unrelated ZIP', async () => {
+    writeFileSync(join(projectDir, 'index.html'), 'ready');
+    const output = join(projectDir, '.esa/build');
+    const ok = await cli('build');
+    expect(ok.exitCode, ok.stderr).toBe(0);
+    expect(existsSync(join(output, 'index.zip'))).toBe(true);
+    writeFileSync(join(projectDir, 'esa.jsonc'), '{bad');
+    expect((await cli('build')).exitCode).toBe(1);
+    expect(readdirSync(output)).toEqual(['result.json']);
+    expect(
+      JSON.parse(readFileSync(join(output, 'result.json'), 'utf8'))
+    ).toMatchObject({
+      status: 'failed',
+      error: { stage: 'configuration' }
+    });
+    mkdirSync(join(projectDir, 'child'));
+    writeFileSync(join(projectDir, 'child/index.html'), 'child');
+    const child = await cli('build', '--root', 'child');
+    expect(child.exitCode, child.stderr).toBe(0);
+    expect(existsSync(join(projectDir, 'child/.esa/build/index.zip'))).toBe(
+      true
+    );
+    mkdirSync(join(projectDir, 'separate'));
+    const zip = join(projectDir, 'separate/index.zip');
+    writeFileSync(zip, 'unrelated');
+    expect((await cli('build', '--out-dir', 'separate')).exitCode).toBe(1);
+    expect(readFileSync(zip, 'utf8')).toBe('unrelated');
+  });
+
+  it('uses legacy TOML locally and ignores it in a cloud request', async () => {
+    writeFileSync(
+      join(projectDir, 'esa.toml'),
+      'buildCommand = "local-build"\n'
+    );
+    writeFileSync(join(projectDir, 'input.json'), JSON.stringify(request));
+    const local = await cli('build', '--plan');
+    expect(JSON.parse(local.stdout).build).toMatchObject({
+      command: 'local-build',
+      source: 'config'
+    });
+    const cloud = await cli('build', '--request', 'input.json', '--plan');
+    expect(JSON.parse(cloud.stdout).build).toMatchObject({
+      command: 'from-console',
+      source: 'console'
+    });
+    expect((await cli('config', 'init', '--yes')).exitCode).toBe(1);
+    expect(existsSync(join(projectDir, 'esa.jsonc'))).toBe(false);
+  });
+
+  it.each([
+    { schemaVersion: 2 },
+    { projectDir: '..' },
+    { console: { token: 'sensitive' } },
+    { limits: { maxAssetFiles: -1 } }
+  ])(
+    'rejects invalid request fields before writing a plan (%#)',
+    async (invalid) => {
+      writeFileSync(
+        join(projectDir, 'input.json'),
+        JSON.stringify({ ...request, ...invalid })
+      );
+      const result = await cli(
+        'build',
+        '--plan',
+        '--request',
+        'input.json',
+        '--out-dir',
+        'out'
+      );
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout + result.stderr).not.toContain('sensitive');
+      expect(existsSync(join(projectDir, 'out'))).toBe(false);
+    }
+  );
+});
+
+describe('publishing with the unified build', () => {
+  const name = 'fixture-publish';
+  const root = 'apps/child';
+  const child = () => join(projectDir, root);
+  let cloud: Awaited<ReturnType<typeof startCloudFixture>>;
+
+  beforeEach(async () => {
+    cloud = await startCloudFixture({
+      project: { name, domain: 'preview.fixture.test' }
+    });
+    writeCredentials();
+    mkdirSync(child(), { recursive: true });
+    writeFileSync(
+      join(projectDir, 'esa.jsonc'),
+      JSON.stringify({ name: 'wrong-parent', buildCommand: 'exit 80' })
+    );
+  });
+  afterEach(async () => {
+    await cloud.close();
+  });
+  function invoke(command: string, ...args: string[]) {
+    return runCli([command, '--root', root, '--skip-update-check', ...args], {
+      cwd: projectDir,
+      env: { HOME: home, ESA_TEST_FIXTURE_PORT: cloud.port }
+    });
+  }
+  function writeProject(config: Record<string, unknown>) {
+    writeFileSync(join(child(), 'package.json'), '{"name":"local-test"}');
+    writeFileSync(
+      join(child(), 'esa.jsonc'),
+      JSON.stringify({ name, installCommand: '', ...config })
+    );
+  }
+
+  it.each(['commit', 'deploy'])(
+    '%s builds once, uploads this exact ZIP and uses the original project snapshot',
+    async (command) => {
+      const settings = {
+        entry: 'edge.ts',
+        assets: {
+          directory: 'public',
+          notFoundStrategy: 'singlePageApplication',
+          htmlHandling: 'auto'
+        },
+        buildCommand: 'node build.cjs',
+        edgeFunctionFirst: ['/existing/%2A', '/literal/\\*', '/assets/*']
+      };
+      writeProject(settings);
+      writeFileSync(
+        join(child(), 'build.cjs'),
+        `
+      const fs=require('node:fs');
+      fs.appendFileSync('builds','1');
+      fs.mkdirSync('public');
+      fs.writeFileSync('public/index.html','fixture static output');
+      fs.writeFileSync('edge.ts','export default {fetch(){return new Response("fixture ER output")}}');
+      fs.writeFileSync('esa.jsonc','{"name":"changed-after-build","assets":{"directory":"missing"},"edgeFunctionFirst":true}');
+    `
+      );
+      const result = await invoke(
+        command,
+        '-e',
+        'staging',
+        '-d',
+        'fixture release',
+        ...(command === 'deploy' ? ['--no-preview'] : [])
+      );
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      expect(readFileSync(join(child(), 'builds'), 'utf8')).toBe('1');
+      expect(
+        JSON.parse(readFileSync(join(child(), 'esa.jsonc'), 'utf8')).name
+      ).toBe('changed-after-build');
+      const directory = join(child(), '.esa', 'build');
+      const report = JSON.parse(
+        readFileSync(join(directory, 'result.json'), 'utf8')
+      );
+      const expected = {
+        NotFoundStrategy: 'SinglePageApplication',
+        HtmlHandling: 'auto',
+        EdgeFunctionFirst: ['/existing/%2A', '/literal/%2A', '/assets/*']
+      };
+      expect(report.versionOptions.ConfOptions).toEqual(expected);
+      expect(cloud.uploads).toHaveLength(1);
+      const bytes = cloud.uploads[0];
+      expect(bytes.equals(readFileSync(join(directory, 'index.zip')))).toBe(
+        true
+      );
+      expect(report.artifact).toEqual({
+        path: 'index.zip',
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex')
+      });
+      const files = new AdmZip(bytes);
+      expect(files.readAsText('routine/index.js')).toContain(
+        'fixture ER output'
+      );
+      expect(files.readAsText('assets/index.html')).toBe(
+        'fixture static output'
+      );
+      const created = cloud.requestDetails.filter(
+        (req) => req.action === 'CreateRoutineWithAssetsCodeVersion'
+      );
+      expect(created).toHaveLength(1);
+      expect(created[0]).toMatchObject({
+        projectName: name,
+        method: 'POST',
+        body: {
+          Name: name,
+          CodeDescription: 'fixture release',
+          DeployEnv: 'staging'
+        }
+      });
+      expect(JSON.parse(created[0].body.ConfOptions)).toEqual(expected);
+      expect(JSON.parse(created[0].body.ExtraInfo)).toEqual({ Source: 'CLI' });
+      expect(
+        cloud.requests
+          .filter((r) => r.projectName)
+          .every((r) => r.projectName === name)
+      ).toBe(true);
+      expect(cloud.deployments).toEqual(
+        command === 'deploy'
+          ? [
+              {
+                projectName: name,
+                environment: 'staging',
+                versions: [{ CodeVersion: 'fixture-v1', Percentage: 100 }]
+              }
+            ]
+          : []
+      );
+    }
+  );
+
+  it.each([
+    {
+      args: ['--version', 'old-a'],
+      expected: [{ CodeVersion: 'old-a', Percentage: 100 }]
+    },
+    {
+      args: ['--versions', 'old-a:70', '--versions', 'old-b:30'],
+      expected: [
+        { CodeVersion: 'old-a', Percentage: 70 },
+        { CodeVersion: 'old-b', Percentage: 30 }
+      ]
+    }
+  ])(
+    'deploys $args directly without running the build or uploading files',
+    async ({ args, expected }) => {
+      writeProject({
+        buildCommand: 'node should-not-run.cjs',
+        installCommand: 'node should-not-run.cjs'
+      });
+      writeFileSync(
+        join(child(), 'should-not-run.cjs'),
+        'require("node:fs").writeFileSync("unexpected","1");process.exit(81)'
+      );
+      cloud.addVersion(name, 'old-a', 'production');
+      cloud.addVersion(name, 'old-b', 'production');
+      const result = await invoke('deploy', ...args, '--no-preview');
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      expect(existsSync(join(child(), 'unexpected'))).toBe(false);
+      expect(existsSync(join(child(), '.esa', 'build'))).toBe(false);
+      expect(cloud.calls).not.toContain('CreateRoutineWithAssetsCodeVersion');
+      expect(cloud.uploads).toHaveLength(0);
+      expect(cloud.deployments).toEqual([
+        { projectName: name, environment: 'production', versions: expected }
+      ]);
+    }
+  );
+
+  it('rejects an absent root for an existing version before any remote call', async () => {
+    rmSync(child(), { recursive: true });
+    const result = await invoke('deploy', '--version', 'old-a', '--no-preview');
+    expect(result.exitCode).toBe(1);
+    expect(cloud.calls).toEqual([]);
+    expect(existsSync(child())).toBe(false);
+  });
+
+  it('exits with a failure if a project cannot be created after a successful build', async () => {
+    const missing = 'unavailable-project';
+    cloud.rejectAction('CreateRoutine');
+    writeProject({ name: missing, assets: { directory: 'public' } });
+    mkdirSync(join(child(), 'public'));
+    writeFileSync(join(child(), 'public/index.html'), 'fixture');
+    const result = await invoke('commit', '--prebuilt', '-d', 'test');
+    expect(result.exitCode).toBe(1);
+    expect(
+      JSON.parse(readFileSync(join(child(), '.esa/build/result.json'), 'utf8'))
+        .status
+    ).toBe('success');
+    expect(cloud.requests).toContainEqual({
+      action: 'CreateRoutine',
+      projectName: missing
+    });
+    expect(cloud.calls).not.toContain('CreateRoutineWithAssetsCodeVersion');
+    expect(cloud.uploads).toHaveLength(0);
+    expect(cloud.deployments).toHaveLength(0);
+  });
+
+  it.each(['commit', 'deploy'])(
+    '%s reports a failed build before creating a project, version or deployment',
+    async (command) => {
+      writeProject({
+        name: 'not-created',
+        buildCommand: 'node fail.cjs',
+        assets: { directory: 'public' }
+      });
+      writeFileSync(join(child(), 'fail.cjs'), 'process.exit(32)');
+      const result = await invoke(command, '-d', 'will fail');
+      expect(result.exitCode).not.toBe(0);
+      const dir = join(child(), '.esa', 'build');
+      expect(existsSync(join(dir, 'index.zip'))).toBe(false);
+      expect(
+        JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))
+      ).toMatchObject({
+        status: 'failed',
+        error: { stage: 'build', exitCode: 32 }
+      });
+      expect(
+        cloud.calls.filter((action) => action.startsWith('Create'))
+      ).toEqual([]);
+      expect(cloud.uploads).toHaveLength(0);
+      expect(cloud.deployments).toHaveLength(0);
+    }
+  );
+});
 
 // Each case loads the compiled readers in a fresh process; no source mocks.
 describe('project configuration from the built CLI', () => {

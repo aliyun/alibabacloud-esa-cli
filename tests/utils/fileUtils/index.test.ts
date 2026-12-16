@@ -319,6 +319,54 @@ describe('fileUtils config readers and writers', () => {
     });
   });
 
+  it('updates one JSONC leaf without losing comments or sibling settings', async () => {
+    const projectRoot = makeTempDir();
+    const filename = path.join(projectRoot, 'esa.jsonc');
+    fs.writeFileSync(
+      filename,
+      `{
+        // Keep the custom fallback.
+        "assets": {
+          "directory": "public", /* build output */
+          "notFoundStrategy": "single-page-application",
+        },
+        "description": "https://example.com/a/*",
+      }`
+    );
+    const fileUtils = await loadFileUtils({ cwd: projectRoot });
+
+    await fileUtils.updateProjectConfigFile({ assets: { directory: 'dist' } });
+
+    const result = fs.readFileSync(filename, 'utf8');
+    expect(result).toContain('// Keep the custom fallback.');
+    expect(result).toContain('/* build output */');
+    expect(fileUtils.getProjectConfig()).toEqual({
+      assets: {
+        directory: 'dist',
+        notFoundStrategy: 'single-page-application'
+      },
+      description: 'https://example.com/a/*'
+    });
+  });
+
+  it('updates a nested TOML setting without creating a JSONC file', async () => {
+    const projectRoot = makeTempDir();
+    const filename = path.join(projectRoot, 'esa.toml');
+    fs.writeFileSync(
+      filename,
+      'name = "legacy"\n[dev]\nport = 18080\ninspectPort = 9229\n'
+    );
+    const fileUtils = await loadFileUtils({ cwd: projectRoot });
+
+    await fileUtils.updateProjectConfigFile({ dev: { port: 18081 } });
+
+    expect(toml.parse(fs.readFileSync(filename, 'utf8'))).toEqual({
+      name: 'legacy',
+      dev: { port: 18081, inspectPort: 9229 }
+    });
+    expect(fs.existsSync(path.join(projectRoot, 'esa.jsonc'))).toBe(false);
+  });
+
   it('updates TOML project config', async () => {
     const projectRoot = makeTempDir();
     fs.writeFileSync(

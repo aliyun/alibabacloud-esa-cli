@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import {
   commitAndDeployVersion,
   commitRoutineWithAssets,
@@ -14,21 +17,13 @@ import { checkIsLoginSuccess } from '../../../src/commands/utils.js';
 import { ApiService } from '../../../src/libs/apiService.js';
 import logger from '../../../src/libs/logger.js';
 import { ensureRoutineExists } from '../../../src/utils/checkIsRoutineCreated.js';
-import { getProjectConfig } from '../../../src/utils/fileUtils/index.js';
+
 import sleep from '../../../src/utils/sleep.js';
 
 vi.mock('../../../src/libs/apiService.js');
 vi.mock('../../../src/commands/utils.js', () => ({
   checkIsLoginSuccess: vi.fn()
 }));
-vi.mock('../../../src/utils/compress.js', () => ({
-  default: vi.fn().mockResolvedValue({
-    zip: { toBuffer: () => Buffer.from('test') },
-    sourceList: [],
-    dynamicSources: []
-  })
-}));
-vi.mock('../../../src/utils/fileUtils/index.js');
 vi.mock('../../../src/utils/checkIsRoutineCreated.js', () => ({
   ensureRoutineExists: vi.fn()
 }));
@@ -94,18 +89,21 @@ describe('routineUtils', () => {
     })
   });
 
+  let root: string;
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   beforeEach(() => {
+    // Match fs.promises.realpath when Windows exposes a short (8.3) temp path.
+    root = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'esa-publish-'))
+    );
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.writeFileSync(path.join(root, 'dist/index.html'), 'release');
     vi.clearAllMocks();
     vi.mocked(checkIsLoginSuccess).mockResolvedValue(true);
     vi.mocked(ensureRoutineExists).mockResolvedValue(undefined);
     vi.mocked(sleep).mockResolvedValue(undefined);
-    vi.mocked(getProjectConfig).mockReturnValue({
-      name: 'test-project',
-      entry: 'src/index.ts',
-      assets: {
-        directory: 'dist'
-      }
-    } as any);
   });
 
   describe('commitRoutineWithAssets', () => {
@@ -182,6 +180,25 @@ describe('routineUtils', () => {
       consoleSpy.mockRestore();
     });
 
+    it('keeps the archive local when the response has no version identifier', async () => {
+      const server = mockApiService();
+      const original = await server.CreateRoutineWithAssetsCodeVersion();
+      server.CreateRoutineWithAssetsCodeVersion.mockResolvedValue({
+        ...original,
+        data: { ...original.data, CodeVersion: '' }
+      });
+      vi.mocked(ApiService.getInstance).mockResolvedValue(
+        server as unknown as ApiService
+      );
+      expect(
+        await commitRoutineWithAssets(
+          { Name: 'test-project' },
+          Buffer.from('zip')
+        )
+      ).toEqual({ isSuccess: false, res: null });
+      expect(server.uploadToOss).not.toHaveBeenCalled();
+    });
+
     it('should catch api errors and return failed result', async () => {
       const consoleSpy = vi
         .spyOn(console, 'error')
@@ -203,19 +220,24 @@ describe('routineUtils', () => {
   });
 
   describe('validateAndInitializeProject', () => {
-    it('should derive project info, check login, and ensure the routine exists', async () => {
-      vi.mocked(getProjectConfig).mockReturnValue({
-        name: 'config-project'
-      } as any);
+    it('reads the selected configuration once and authenticates before creating anything', async () => {
+      fs.writeFileSync(
+        path.join(root, 'esa.jsonc'),
+        '{"name":"config-project"}'
+      );
 
-      const result = await validateAndInitializeProject(undefined, '/project');
+      const result = await validateAndInitializeProject(undefined, root);
 
       expect(result).toEqual({
         projectConfig: { name: 'config-project' },
-        projectName: 'config-project'
+        projectName: 'config-project',
+        projectRoot: root
       });
       expect(checkIsLoginSuccess).toHaveBeenCalled();
-      expect(ensureRoutineExists).toHaveBeenCalledWith('config-project');
+      expect(checkIsLoginSuccess).toHaveBeenCalledWith({
+        name: 'config-project'
+      });
+      expect(ensureRoutineExists).not.toHaveBeenCalled();
       expect(logger.endSubStep).toHaveBeenCalledWith('Logged in');
     });
 
@@ -226,7 +248,9 @@ describe('routineUtils', () => {
 
       expect(result).toBeNull();
       expect(ensureRoutineExists).not.toHaveBeenCalled();
-      expect(logger.endSubStep).toHaveBeenCalledWith('Account validation failed');
+      expect(logger.endSubStep).toHaveBeenCalledWith(
+        'Account validation failed'
+      );
     });
   });
 
@@ -325,19 +349,17 @@ describe('routineUtils', () => {
       async ({ config, expected }) => {
         const server = mockApiService();
         (ApiService.getInstance as any).mockResolvedValue(server);
-        vi.mocked(getProjectConfig).mockReturnValue({
-          name: 'test-project',
-          ...config
-        });
+        fs.mkdirSync(path.join(root, 'edge'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'edge/home.js'), 'export default {};');
 
         const result = await generateCodeVersion(
-          'test-project',
+          {
+            projectName: 'test-project',
+            projectRoot: root,
+            projectConfig: { assets: { directory: 'dist' }, ...config }
+          },
           'test description',
-          undefined,
-          undefined,
-          false,
-          undefined,
-          false,
+          {},
           'staging'
         );
 
@@ -353,9 +375,64 @@ describe('routineUtils', () => {
           ExtraInfo: JSON.stringify({ Source: 'CLI' }),
           ...(expected ? { ConfOptions: expected } : {})
         });
+        expect(ensureRoutineExists).toHaveBeenCalledWith('test-project');
+        expect(server.uploadToOss.mock.calls[0][1]).toEqual(
+          fs.readFileSync(path.join(root, '.esa/build/index.zip'))
+        );
         expect(server.createRoutineCodeDeployment).not.toHaveBeenCalled();
       }
     );
+
+    it('rejects an ISR build before requesting a version or upload', async () => {
+      const build = await import('../../../src/build/execute.js');
+      const spy = vi.spyOn(build, 'runBuild').mockResolvedValueOnce({
+        outDir: root,
+        result: { isrCacheDir: 'isr-cache' }
+      } as Awaited<ReturnType<typeof build.runBuild>>);
+      const server = mockApiService();
+      vi.mocked(ApiService.getInstance).mockResolvedValue(
+        server as unknown as ApiService
+      );
+      try {
+        await expect(
+          generateCodeVersion(
+            { projectRoot: root, projectName: 'test', projectConfig: {} },
+            '',
+            {}
+          )
+        ).rejects.toThrow(/ISR cache/);
+        expect(
+          server.CreateRoutineWithAssetsCodeVersion
+        ).not.toHaveBeenCalled();
+        expect(ensureRoutineExists).not.toHaveBeenCalled();
+        expect(server.uploadToOss).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    it('rejects a stale deployment archive before asking for OSS credentials', async () => {
+      const build = await import('../../../src/build/execute.js');
+      const file = path.join(root, 'index.zip');
+      fs.writeFileSync(file, 'stale');
+      const spy = vi.spyOn(build, 'runBuild').mockResolvedValueOnce({
+        outDir: root,
+        result: {
+          artifact: { path: 'index.zip', bytes: 5, sha256: 'incorrect' }
+        }
+      } as Awaited<ReturnType<typeof build.runBuild>>);
+      try {
+        await expect(
+          generateCodeVersion(
+            { projectRoot: root, projectName: 'test', projectConfig: {} },
+            '',
+            {}
+          )
+        ).rejects.toThrow(/changed after the build/);
+        expect(ensureRoutineExists).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 
   describe('waitForCodeVersionReady', () => {
@@ -448,8 +525,6 @@ describe('routineUtils', () => {
       );
 
       expect(result).toBe(true);
-      expect(server.CreateRoutineWithAssetsCodeVersion).not.toHaveBeenCalled();
-      expect(server.uploadToOss).not.toHaveBeenCalled();
       expect(server.createRoutineCodeDeployment).toHaveBeenCalledTimes(2);
       expect(server.createRoutineCodeDeployment).toHaveBeenNthCalledWith(
         1,
@@ -465,20 +540,14 @@ describe('routineUtils', () => {
       const server = mockApiService();
       (ApiService.getInstance as any).mockResolvedValue(server);
 
-      const result = await commitAndDeployVersion(
-        'test-project',
-        undefined,
-        undefined,
-        '',
-        undefined,
-        'production',
-        false,
-        'v1'
-      );
+      const result = await commitAndDeployVersion({
+        name: 'test-project',
+        root,
+        version: 'v1',
+        environment: 'production'
+      });
 
       expect(result).toBe(true);
-      expect(server.CreateRoutineWithAssetsCodeVersion).not.toHaveBeenCalled();
-      expect(server.uploadToOss).not.toHaveBeenCalled();
       expect(server.createRoutineCodeDeployment).toHaveBeenCalledWith(
         expect.objectContaining({
           Name: 'test-project',

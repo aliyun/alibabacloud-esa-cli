@@ -1,9 +1,12 @@
 import fs, { promises as fsPromises } from 'fs';
+import { createRequire } from 'node:module';
 import os from 'os';
 import path from 'path';
 
 import toml from '@iarna/toml';
 
+import { parseConfigText, projectConfigPathFor } from '../../config/read.js';
+import { patchProjectConfig } from '../../config/update.js';
 import t from '../../i18n/index.js';
 import logger from '../../libs/logger.js';
 import {
@@ -19,83 +22,8 @@ const __dirname = getDirName(import.meta.url);
 
 const root = getRoot();
 
-/**
- * Strip JSONC content (comments + trailing commas) to make it valid JSON.
- *
- * Uses a state machine to avoid stripping // or /* inside string literals.
- * The previous regex-based approach broke URLs like "https://...".
- */
-function stripJsonc(content: string): string {
-  let result = '';
-  let i = 0;
-  const len = content.length;
-
-  while (i < len) {
-    const ch = content[i];
-    const next = content[i + 1];
-
-    // Inside a string literal — copy until closing quote (handle escapes)
-    if (ch === '"') {
-      result += ch;
-      i++;
-      while (i < len) {
-        const c = content[i];
-        result += c;
-        if (c === '\\' && i + 1 < len) {
-          // Escaped character — copy the next char too
-          result += content[i + 1];
-          i += 2;
-          continue;
-        }
-        if (c === '"') {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-
-    // Line comment: // ... until end of line
-    if (ch === '/' && next === '/') {
-      while (i < len && content[i] !== '\n') {
-        i++;
-      }
-      continue;
-    }
-
-    // Block comment: /* ... */
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < len && !(content[i] === '*' && content[i + 1] === '/')) {
-        i++;
-      }
-      i += 2; // skip closing */
-      continue;
-    }
-
-    result += ch;
-    i++;
-  }
-
-  // Remove trailing commas before } or ]
-  return result.replace(/,\s*([}\]])/g, '$1');
-}
-
-// Function to get the actual project config file path (supports both .jsonc and .toml)
-export const getProjectConfigPath = (filePath: string = root): string => {
-  const configFormats = ['esa.jsonc', 'esa.toml'];
-
-  for (const format of configFormats) {
-    const configPath = path.join(filePath, format);
-    if (fs.existsSync(configPath)) {
-      return configPath;
-    }
-  }
-
-  // Default to .jsonc if no config file exists
-  return path.join(filePath, 'esa.jsonc');
-};
+export const getProjectConfigPath = (filePath: string = root): string =>
+  projectConfigPathFor(filePath);
 
 export const projectConfigPath = getProjectConfigPath();
 export const cliConfigPath = path.join(
@@ -169,30 +97,14 @@ export const generateDefaultConfig = () => {
 };
 
 export async function updateProjectConfigFile(
-  configUpdate: Partial<CliConfig>,
+  configUpdate: Partial<ProjectConfig>,
   filePath: string = root
 ): Promise<void> {
   const configPath = getProjectConfigPath(filePath);
   try {
-    let configFileContent = await fsPromises.readFile(configPath, 'utf8');
-    let config: any;
-    let updatedConfigString: string;
-
-    // Detect file format based on file extension
-    if (configPath.endsWith('.jsonc') || configPath.endsWith('.json')) {
-      // Handle JSONC format
-      const jsonContent = stripJsonc(configFileContent);
-      config = JSON.parse(jsonContent);
-      config = { ...config, ...configUpdate };
-      updatedConfigString = JSON.stringify(config, null, 2) + '\n';
-    } else {
-      // Handle TOML format (default)
-      config = toml.parse(configFileContent);
-      config = { ...config, ...configUpdate };
-      updatedConfigString = toml.stringify(config);
-    }
-
-    await fsPromises.writeFile(configPath, updatedConfigString);
+    const source = await fsPromises.readFile(configPath, 'utf8');
+    const updated = patchProjectConfig(configPath, source, configUpdate);
+    if (updated !== source) await fsPromises.writeFile(configPath, updated);
   } catch (error) {
     logger.error(`Error updating config file: ${error}`);
     logger.pathEacces(__dirname);
@@ -209,8 +121,7 @@ export async function updateCliConfigFile(configUpdate: Partial<CliConfig>) {
     // Detect file format based on file extension
     if (configPath.endsWith('.jsonc') || configPath.endsWith('.json')) {
       // Handle JSONC format
-      const jsonContent = stripJsonc(configFileContent);
-      config = JSON.parse(jsonContent);
+      config = parseConfigText(configFileContent, configPath);
       config = { ...config, ...configUpdate };
       updatedConfigString = JSON.stringify(config, null, 2) + '\n';
     } else {
@@ -240,16 +151,7 @@ export function readConfigFile(
   if (fs.existsSync(configPath)) {
     const configFileContent = fs.readFileSync(configPath, 'utf-8');
     try {
-      if (configPath.endsWith('.jsonc') || configPath.endsWith('.json')) {
-        // Remove comments and trailing commas for JSON parsing
-        const jsonContent = stripJsonc(configFileContent);
-        const config = JSON.parse(jsonContent);
-        return config as CliConfig | ProjectConfig;
-      } else {
-        // TOML format
-        const config = toml.parse(configFileContent);
-        return config as CliConfig | ProjectConfig;
-      }
+      return parseConfigText(configFileContent, configPath);
     } catch (error) {
       logger.error(`Error parsing config file: ${error}`);
       process.exit(1);
@@ -270,18 +172,11 @@ export function getCliConfig() {
 }
 
 export function getProjectConfig(filePath: string = root) {
-  // Try to find config file in order of preference: .jsonc, .toml
-  const configFormats = ['esa.jsonc', 'esa.toml'];
-
-  for (const format of configFormats) {
-    const configPath = path.join(filePath, format);
-    const config = readConfigFile(configPath);
-    if (config) {
-      return config as ProjectConfig;
-    }
-  }
-
-  return null;
+  const config = readConfigFile(
+    getProjectConfigPath(filePath)
+  ) as ProjectConfig | null;
+  logger.projectName = config?.name || 'Outside';
+  return config;
 }
 
 export function readEdgeRoutineFile(projectPath: string = root): string | null {
@@ -415,8 +310,9 @@ export const getIncompleteCredentialsMessage = (
   );
 };
 
-export const getApiConfig = () => {
-  const [cliConfig, projectConfig] = getConfigurations();
+export const getApiConfig = (snapshot?: Record<string, unknown>) => {
+  const [cliConfig, projectConfig] =
+    snapshot === undefined ? getConfigurations() : [getCliConfig(), snapshot];
   const credentialResolution = resolveCredentials(cliConfig?.auth);
   const auth =
     credentialResolution.status === 'resolved'
@@ -430,16 +326,18 @@ export const getApiConfig = () => {
   return {
     auth,
     endpoint:
-      projectConfig?.endpoint ||
+      (typeof projectConfig?.endpoint === 'string' && projectConfig.endpoint) ||
       cliConfig?.endpoint ||
       'esa.cn-hangzhou.aliyuncs.com'
   };
 };
 
-export const templateHubPath = path.join(
-  getDirName(import.meta.url),
-  '../../../node_modules/esa-template/src'
-);
+export function getTemplateHubPath(packageName = 'esa-template') {
+  const manifest = createRequire(import.meta.url).resolve(
+    packageName + '/package.json'
+  );
+  return path.join(path.dirname(manifest), 'src');
+}
 
 export interface TemplateItem {
   Title_EN: string;
@@ -451,7 +349,7 @@ export interface TemplateItem {
 }
 
 export const getTemplatesConfig = (): TemplateItem[] => {
-  const manifestPath = path.join(templateHubPath, 'manifest.json');
+  const manifestPath = path.join(getTemplateHubPath(), 'manifest.json');
   const config = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
   return config;
 };

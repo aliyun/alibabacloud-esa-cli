@@ -10,7 +10,6 @@ import { displayDeploySuccess } from '../common/utils.js';
 
 import {
   applyFileEdits,
-  buildProject,
   checkAndUpdatePackage,
   configCategory,
   configLanguage,
@@ -97,7 +96,6 @@ const create = async (initParams: initParams) => {
     await configLanguage(initParams);
   }
   await createProject(initParams);
-  await installDependencies(initParams);
   outro(`Application created`);
 };
 
@@ -124,11 +122,11 @@ const deploy = async (initParams: initParams) => {
   }
 
   if (!initParams.deploy) {
+    await installDependencies(initParams);
     outro(`Deploy project skipped`);
     return;
   }
 
-  await buildProject(initParams);
   await deployProject(initParams);
   outro(`Deploy project finished`);
   await displayDeploySuccess(initParams.name, true, true);

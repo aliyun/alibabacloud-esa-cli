@@ -11,6 +11,28 @@ interface FixtureVariable {
   Value: string;
 }
 
+// The OSS SDK sends the ZIP as a multipart field without a filename. Keep the
+// binary field intact, including bytes that would be lost when decoding UTF-8.
+function readZipField(raw: Buffer, contentType: string) {
+  const boundary = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!boundary) throw new Error('Missing upload boundary');
+  for (const part of raw
+    .toString('latin1')
+    .split('--' + (boundary[1] ?? boundary[2]))) {
+    const separator = part.indexOf('\r\n\r\n');
+    if (
+      separator >= 0 &&
+      /^content-disposition: form-data; name="file"(?:;|\r?$)/im.test(
+        part.slice(0, separator)
+      ) &&
+      part.endsWith('\r\n')
+    ) {
+      return Buffer.from(part.slice(separator + 4, -2), 'latin1');
+    }
+  }
+  throw new Error('Missing upload file');
+}
+
 export async function startCloudFixture({
   project,
   purchased = true
@@ -28,6 +50,27 @@ export async function startCloudFixture({
     body: Record<string, string>;
     securityToken: string | null;
   }[] = [];
+  const uploads: Buffer[] = [];
+  const deployments: {
+    projectName: string;
+    environment: string | null;
+    versions: { CodeVersion: string; Percentage: number }[];
+  }[] = [];
+  const versions: {
+    Name: string;
+    CodeVersion: string;
+    DeployEnv: FixtureEnvironment;
+  }[] = [];
+  const addVersion = (
+    name: string,
+    codeVersion: string,
+    environment: FixtureEnvironment
+  ) =>
+    versions.push({
+      Name: name,
+      CodeVersion: codeVersion,
+      DeployEnv: environment
+    });
   const projects = new Map(project ? [[project.name, project.domain]] : []);
   const state = new Map<string, Map<string, FixtureVariable>>();
   const rejectedActions = new Set<string>();
@@ -48,11 +91,18 @@ export async function startCloudFixture({
         status
       );
     try {
-      req.setEncoding('utf8');
-      let rawBody = '';
-      for await (const chunk of req) rawBody += chunk;
       const url = new URL(req.url ?? '/', 'http://fixture');
-      const body = new URLSearchParams(rawBody);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks);
+      if (url.pathname === '/fixture-upload') {
+        if (req.method !== 'POST') throw new Error('Expected a multipart POST');
+        uploads.push(readZipField(raw, String(req.headers['content-type'])));
+        calls.push('UploadToOss');
+        send({}, 204);
+        return;
+      }
+      const body = new URLSearchParams(raw.toString('utf8'));
       const fields = new URLSearchParams(url.searchParams);
       for (const [key, value] of body) fields.set(key, value);
       const action = String(
@@ -145,6 +195,67 @@ export async function startCloudFixture({
         send({ RelatedRecords: [{ RecordName: domain }], TotalCount: 1 });
         return;
       }
+      if (action === 'CreateRoutineWithAssetsCodeVersion') {
+        const codeVersion = 'fixture-v' + (versions.length + 1);
+        const env = body.get('DeployEnv');
+        if (env !== 'staging' && env !== 'production')
+          throw new Error('Expected a version environment');
+        addVersion(projectName, codeVersion, env);
+        send({
+          CodeVersion: codeVersion,
+          Status: 'OK',
+          RequestId: 'fixture',
+          OssPostConfig: {
+            OSSAccessKeyId: 'fixture-oss-key',
+            Signature: 'fixture-oss-signature',
+            Policy: 'fixture-policy',
+            Key: codeVersion,
+            Url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/fixture-upload`
+          }
+        });
+        return;
+      }
+      if (action === 'GetRoutineCodeVersionInfo') {
+        if (
+          !versions.some(
+            (v) =>
+              v.Name === projectName &&
+              v.CodeVersion === parameters.get('CodeVersion')
+          )
+        )
+          return fail('Missing version', 404);
+        send({ Status: 'available', RequestId: 'fixture' });
+        return;
+      }
+      if (action === 'ListRoutineCodeVersions') {
+        const entries = versions.filter((v) => v.Name === projectName);
+        send({
+          CodeVersions: entries,
+          TotalCount: entries.length,
+          RequestId: 'fixture'
+        });
+        return;
+      }
+      if (action === 'CreateRoutineCodeDeployment') {
+        const targets = JSON.parse(parameters.get('CodeVersions') ?? 'null');
+        if (
+          !Array.isArray(targets) ||
+          !targets.length ||
+          !targets.every((t) =>
+            versions.some(
+              (v) => v.Name === projectName && v.CodeVersion === t.CodeVersion
+            )
+          )
+        )
+          throw new Error('Invalid deployment targets');
+        deployments.push({ projectName, environment, versions: targets });
+        send({
+          DeploymentId: 'fixture-deployment',
+          CodeVersions: targets,
+          RequestId: 'fixture'
+        });
+        return;
+      }
       if (!environmentAction) {
         fail(`Unconfigured action: ${action}`, 500);
         return;
@@ -215,6 +326,9 @@ export async function startCloudFixture({
     calls,
     requests,
     requestDetails,
+    uploads,
+    deployments,
+    addVersion,
     addProject: (name: string, domain = `${name}.fixture.test`) =>
       projects.set(name, domain),
     removeProject: (name: string) => {

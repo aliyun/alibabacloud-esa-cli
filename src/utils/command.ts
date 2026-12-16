@@ -15,6 +15,7 @@ export interface ExecCommandOptions {
   realtimeOutput?: boolean; // Whether to display output in real-time
   interactive?: boolean; // Interactive: inherit parent process stdio, allow direct input/output in terminal
   env?: NodeJS.ProcessEnv; // Environment variables
+  inheritEnv?: boolean; // False when the caller supplies a filtered environment.
   cwd?: string; // Working directory
   transformOutput?: (output: string) => string; // Output transformation
   fallbackOutput?: (error: unknown) => string; // Fallback output on error
@@ -87,7 +88,10 @@ export const execCommand = async (
       const child = spawn(program, args, {
         stdio,
         cwd,
-        env: { ...process.env, ...env },
+        env:
+          options.inheritEnv === false
+            ? (env ?? {})
+            : { ...process.env, ...env },
         shell
       });
 

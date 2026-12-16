@@ -8,7 +8,6 @@ import { format, createLogger, Logger as WinstonLogger } from 'winston';
 import DailyRotateFile from 'winston-daily-rotate-file';
 
 import t from '../i18n/index.js';
-import { getProjectConfig } from '../utils/fileUtils/index.js';
 
 type HorizontalTableRow = string[];
 type VerticalTableRow = Record<string, string>;
@@ -16,13 +15,7 @@ type CrossTableRow = Record<string, string[]>;
 type TableRow = HorizontalTableRow | VerticalTableRow | CrossTableRow;
 
 export type LogLevel =
-  | 'error'
-  | 'warn'
-  | 'info'
-  | 'http'
-  | 'verbose'
-  | 'debug'
-  | 'silly';
+  'error' | 'warn' | 'info' | 'http' | 'verbose' | 'debug' | 'silly';
 
 const shouldWriteLogFile = () =>
   process.env.NODE_ENV !== 'test' &&
@@ -40,6 +33,9 @@ const createFileTransport = (): DailyRotateFile =>
   });
 
 class Logger {
+  // Commands set this after reading their selected project. Formatting a log
+  // must never parse an unrelated parent configuration or terminate the CLI.
+  projectName = 'Outside';
   private static instance: Logger;
   private logger: WinstonLogger;
   private spinner: Ora;
@@ -51,7 +47,6 @@ class Logger {
     const customFormat = printf(
       ({ level, message, label: printLabel, timestamp: printTimestamp }) => {
         let colorizedLevel: string;
-        const projName = getProjectConfig()?.name || 'Outside';
         switch (level) {
           case 'warn':
             colorizedLevel = chalk.yellow(level);
@@ -75,7 +70,7 @@ class Logger {
         }
         return `${printTimestamp} [${chalk.green(
           printLabel
-        )}] ${colorizedLevel} in ${chalk.italic(projName)}: ${message}`;
+        )}] ${colorizedLevel} in ${chalk.italic(this.projectName)}: ${message}`;
       }
     );
 

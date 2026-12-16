@@ -79,10 +79,9 @@ export class ApiService {
     this.client = new $OpenApi.default.default(apiConfig);
   }
 
-  public static async getInstance() {
+  public static async getInstance(config?: CliConfig) {
     if (!ApiService.instance) {
-      const config = getApiConfig();
-      ApiService.instance = new ApiService(config);
+      ApiService.instance = new ApiService(config ?? getApiConfig());
     }
     return ApiService.instance;
   }

@@ -108,7 +108,9 @@ export function validDomain(domain: string): boolean {
   );
 }
 
-export async function checkIsLoginSuccess(): Promise<boolean> {
+export async function checkIsLoginSuccess(
+  snapshot?: Record<string, unknown>
+): Promise<boolean> {
   const credentialResolution = getCredentialResolution();
   if (credentialResolution.status === 'incomplete') {
     logger.error(getIncompleteCredentialsMessage(credentialResolution.source));
@@ -129,11 +131,14 @@ export async function checkIsLoginSuccess(): Promise<boolean> {
       return false;
     }
     if (result.valid) {
-      const server = await ApiService.getInstance();
-      const fileConfig = getApiConfig();
+      const fileConfig = getApiConfig(snapshot);
+      const projectEndpoint =
+        snapshot === undefined
+          ? getProjectConfig()?.endpoint
+          : snapshot.endpoint;
       const endpoint =
         process.env.CUSTOM_ENDPOINT ||
-        getProjectConfig()?.endpoint ||
+        (typeof projectEndpoint === 'string' && projectEndpoint) ||
         result.endpoint ||
         fileConfig.endpoint;
       const effectiveConfig = {
@@ -141,6 +146,7 @@ export async function checkIsLoginSuccess(): Promise<boolean> {
         endpoint,
         auth
       };
+      const server = await ApiService.getInstance(effectiveConfig);
       server.updateConfig({
         ...effectiveConfig
       });

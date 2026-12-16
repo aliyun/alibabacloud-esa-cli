@@ -229,8 +229,8 @@ export async function runBuild({
     const fcFiles = ['code.zip', 'conf.jsonc']
       .map((name) => path.join(existing, name))
       .filter((file) => lstatSync(file, { throwIfNoEntry: false }));
-    const prebuilt =
-      (ctx.contentKind !== 'source' || plan.prebuilt) && fcFiles.length > 0;
+    // Only local --prebuilt can supply an FC package from the project.
+    const prebuilt = !input.requestMode && plan.prebuilt && fcFiles.length > 0;
     const backend = await step('backend', async (): Promise<BackendResult> => {
       let result: BackendResult;
       if (plan.language) result = await packageLanguage(ctx);

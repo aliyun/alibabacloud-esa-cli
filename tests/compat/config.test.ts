@@ -102,6 +102,50 @@ describe('offline build planning and project configuration', () => {
     console: { buildCommand: 'from-console', installCommand: 'from-console' }
   };
 
+  it.each([true, false])(
+    'does not deploy FC files found in a cloud upload (complete pair: %s)',
+    async (complete) => {
+      mkdirSync(join(projectDir, 'fc'));
+      writeFileSync(join(projectDir, 'fc/conf.jsonc'), '{}');
+      if (complete) writeFileSync(join(projectDir, 'fc/code.zip'), 'uploaded');
+      writeFileSync(join(projectDir, 'index.html'), 'site');
+      writeFileSync(
+        join(projectDir, 'input.json'),
+        JSON.stringify({
+          ...request,
+          sourceOrigin: 'upload',
+          contentKind: 'assets',
+          console: {},
+          detectedDefaults: { assetsDirectory: '.' },
+          capabilities: { efc: true }
+        })
+      );
+      const result = await cli('build', '--request', 'input.json');
+      expect(result.exitCode, result.stderr).toBe(0);
+      const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+      expect(zip.readAsText('assets/index.html')).toBe('site');
+      expect(
+        zip
+          .getEntries()
+          .filter((file) => !file.isDirectory)
+          .map((file) => file.entryName)
+      ).toEqual(['assets/index.html']);
+    }
+  );
+
+  it('keeps an explicitly prebuilt FC pair for local CLI users', async () => {
+    mkdirSync(join(projectDir, 'fc'));
+    writeFileSync(join(projectDir, 'fc/conf.jsonc'), '{}');
+    writeFileSync(join(projectDir, 'fc/code.zip'), 'prebuilt');
+    writeFileSync(join(projectDir, 'index.html'), 'site');
+    const result = await cli('build', '--prebuilt', '--assets', '.');
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+    expect(zip.readAsText('fc/code.zip')).toBe('prebuilt');
+    expect(zip.readAsText('fc/conf.jsonc')).toBe('{}');
+    expect(zip.getEntry('assets/fc/code.zip')).toBeNull();
+  });
+
   it('pins tools for planning without installing and keeps job inputs out of static assets', async () => {
     const defaults = readToolchain();
     const specified = structuredClone(defaults);

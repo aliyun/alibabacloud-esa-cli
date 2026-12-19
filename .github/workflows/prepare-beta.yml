@@ -71,3 +71,144 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUMP: ${{ github.event_name == 'workflow_run' && 'auto' || inputs.bump }}
         run: node scripts/release/suggest-beta.mjs "$BUMP"
+
+  preview-pr:
+    name: Verify single-file preview pull request
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/codex/cli-sp-verify-1219-9c42' &&
+      github.repository == 'aliyun/alibabacloud-esa-cli' &&
+      github.actor_id == '11002336' &&
+      github.triggering_actor == github.actor
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: cli-sp-verify-1219-9c42
+      cancel-in-progress: false
+    env:
+      BASE: codex/cli-sp-verify-1219-9c42
+      TOPIC: codex/cli-sp-input-1219-9c42
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      merge: ${{ steps.merge.outputs.sha }}
+      version: ${{ steps.merge.outputs.version }}
+    steps:
+      - name: Report effective release switch without publishing
+        env:
+          ENABLED: ${{ vars.RELEASE_ENABLED == 'true' }}
+        run: echo "Release enabled = $ENABLED"
+      - name: Create one fixture commit and open the preview PR
+        id: propose
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/git/ref/heads/$BASE" --jq .object.sha)" = "$GITHUB_SHA"
+          path=docs/sp-preview-9c42.json
+          fixture=$(printf '%s\n' '{"channel":"sp","test":true}' | base64 -w0)
+          if ! gh api "$api/git/ref/heads/$TOPIC" --silent 2>topic-error; then
+            grep -q 'HTTP 404' topic-error || exit 1
+            gh api -X POST "$api/git/refs" -f ref="refs/heads/$TOPIC" -f sha="$GITHUB_SHA" --silent
+          fi
+          head=$(gh api "$api/git/ref/heads/$TOPIC" --jq .object.sha)
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            head=$(gh api -X PUT "$api/contents/$path" -f branch="$TOPIC" -f content="$fixture" \
+              -f message='test: add isolated preview metadata' --jq .commit.sha)
+          fi
+          echo "Topic commit $head"
+          pr=$(gh api -X GET "$api/pulls" -f state=open -f base="$BASE" -f head="$GITHUB_REPOSITORY_OWNER:$TOPIC" --jq '.[0].number // empty')
+          if [[ -z "$pr" ]]; then
+            pr=$(gh api -X POST "$api/pulls" -f base="$BASE" -f head="$TOPIC" \
+              -f title='test: validate preview automation on temporary branches' \
+              -f body='Isolated one-file test. Targets a temporary branch only. No default branch or settings changes.' --jq .number)
+          fi
+          echo "Preview PR #$pr"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Validate exact change on the expected base
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.propose.outputs.head }}
+          PR: ${{ steps.propose.outputs.pr }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/pulls/$PR" > pr.json
+          jq -e --arg base "$BASE" --arg src "$TOPIC" --arg sha "$HEAD_SHA" --arg tip "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+            .base.ref == $base and .head.ref == $src and .base.sha == $tip and .head.sha == $sha and
+            .state == "open" and (.draft | not) and .changed_files == 1 and .commits == 1' pr.json
+          gh api "$api/commits/$HEAD_SHA" > commit.json
+          jq -e --arg tip "$GITHUB_SHA" '
+            [.parents[].sha] == [$tip] and (.files|length) == 1 and
+            .files[0].filename == "docs/sp-preview-9c42.json" and .files[0].status == "added"' commit.json
+          gh api "$api/contents/docs/sp-preview-9c42.json?ref=$HEAD_SHA" --jq .content | base64 -d > actual.json
+          printf '%s\n' '{"channel":"sp","test":true}' | cmp - actual.json
+          jq -e '.test == true and .channel == "sp"' actual.json
+          echo 'Verified fixture and pull request head'
+      - name: Merge only the verified temporary PR
+        id: merge
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.propose.outputs.head }}
+          PR: ${{ steps.propose.outputs.pr }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          for n in {1..8}; do
+            gh api "$api/pulls/$PR" > final.json
+            jq -e '.mergeable != null' final.json >/dev/null && break
+            sleep 2
+          done
+          jq -e --arg base "$BASE" --arg tip "$GITHUB_SHA" '.base.ref == $base and .base.sha == $tip and .mergeable == true' final.json
+          gh api -X PUT "$api/pulls/$PR/merge" -f merge_method=merge -f sha="$HEAD_SHA" > merge.json
+          jq -e '.merged == true' merge.json
+          sha=$(jq -er .sha merge.json)
+          gh api "$api/commits/$sha" | jq -e --arg tip "$GITHUB_SHA" --arg head "$HEAD_SHA" '[.parents[].sha] == [$tip, $head]'
+          echo "Merged $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=1.0.15-sp.$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
+  preview-package:
+    name: Build and smoke test the merged preview without publishing
+    needs: preview-pr
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      MERGED: ${{ needs.preview-pr.outputs.merge }}
+      VERSION: ${{ needs.preview-pr.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preview-pr.outputs.merge }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Pack and verify on a read-only runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MERGED"
+          test "$VERSION" = "1.0.15-sp.$GITHUB_RUN_ID"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm version "$VERSION" --no-git-tag-version --ignore-scripts
+          npm run build
+          npm pack --ignore-scripts --json > "$RUNNER_TEMP/pack.json"
+          file="esa-cli-$VERSION.tgz"
+          jq -e --arg version "$VERSION" '.[0].name == "esa-cli" and .[0].version == $version' "$RUNNER_TEMP/pack.json"
+          node scripts/release/smoke.mjs "$file" "$VERSION"
+          npm publish "$file" --ignore-scripts --dry-run --access public --tag sp --registry=https://registry.npmjs.org/ --loglevel=error
+          sha256sum "$file"
+          echo "Preview verified from $MERGED"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-${{ needs.preview-pr.outputs.version }}
+          path: esa-cli-*.tgz
+          if-no-files-found: error
+          retention-days: 1

@@ -36,9 +36,11 @@ function targetNode(input: PlanInput, requirement?: string) {
     input.environment?.nodeVersion ??
     (input.requestMode ? defaultNode : process.version);
   const current =
-    nodeVersions.find((v) =>
-      [String(semver.major(v)), semver.major(v) + '.x'].includes(requested)
-    ) ?? requested;
+    nodeVersions.find(
+      (v) =>
+        semver.major(v) + '.x' === requested ||
+        (!input.requestMode && String(semver.major(v)) === requested)
+    ) ?? (input.requestMode ? defaultNode : requested);
   if (!requirement || semver.satisfies(current, requirement)) return current;
   if (semver.valid(requirement) && !/[^\d.-]/.test(requirement))
     return 'v' + semver.valid(requirement);
@@ -51,7 +53,8 @@ function text(
   cli?: unknown,
   config?: unknown,
   control?: unknown,
-  fallback?: unknown
+  fallback?: unknown,
+  preserveWhitespace = false
 ): [string, ConfigSource] {
   for (const [key, value] of Object.entries({
     cli,
@@ -59,7 +62,10 @@ function text(
     console: control,
     default: fallback
   })) {
-    if (typeof value === 'string' && value.trim())
+    if (
+      typeof value === 'string' &&
+      (preserveWhitespace ? value : value.trim())
+    )
       return [value, key as ConfigSource];
   }
   return ['', 'none'];
@@ -163,17 +169,35 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
   const requested = framework.trim();
   const project = analyzeProject(input.projectRoot, requested);
   const { frameworks, hasPackageJson, scripts, packageManager: pm } = project;
+  // An explicit ER path is looked up literally, including a whitespace-only name.
   const [erEntry, erEntrySource] = text(
     cli.erEntry ?? cli.entry,
     config.entry,
     control.erEntry,
-    defaults.entry
+    defaults.entry,
+    true
   );
   const assetArgs = [
     cli.assetsDirectory,
     nested(config.assets, 'directory'),
     control.assetsDirectory
   ] as const;
+  // An empty setting inherits the next source. A whitespace-only path must
+  // not silently select a different deployment directory.
+  for (const [index, value] of assetArgs.entries()) {
+    if (typeof value !== 'string' || value === '') continue;
+    if (!value.trim()) {
+      const field = [
+        '--assets',
+        'esa.jsonc assets.directory',
+        'ESA console AssetsDirectory'
+      ][index];
+      throw new Error(
+        `${field} cannot contain only whitespace. Specify a directory or remove this setting.`
+      );
+    }
+    break;
+  }
   const configuredEntry =
     cli.backendEntry !== undefined
       ? cli.backendEntry
@@ -418,7 +442,7 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
   const requiresEfc = !!(
     backend ||
     language ||
-    tasks.includes('handlers') ||
+    (allowStandaloneHandlers && project.api.handlers) ||
     configuredEntry !== undefined ||
     (tasks.includes('meta') && meta?.runtime === 'server' && !staticNuxt)
   );
@@ -426,7 +450,7 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
   if (allowed === false && requiresEfc) {
     skipped.push('efc_not_allowed');
   } else if (legacyEfcFallback && !input.requestMode) {
-    // The cloud plan retains conditional commands until the execution phase.
+    // Cloud planning and execution both resolve these after checking EFC access.
     if (legacyEfcFallback.install)
       install = command(legacyEfcFallback.install, 'default');
     build = legacyEfcFallback.build;

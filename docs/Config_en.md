@@ -31,12 +31,16 @@ This document describes the structure, parameters, and example of the ESA (Edge 
   - Install any dependencies your local build needs before running it. `esa-cli commit` does not execute either project command.
 - **entry**: `string`
   - Dynamic function entry file path, e.g., `./src/index.ts`. Optional.
+  - Git builds resolve the entry relative to the project root selected in the console. It can point to another directory in the same repository. For uploads, the entry must stay within the extracted directory. The same limits apply to symlink targets.
+  - Locally, `commit` resolves relative entries from the current working directory. `build` and `deploy` use the project root. An explicit `--root` takes precedence. Local entries can also be absolute paths.
 - **edgeFunctionFirst** (`boolean` or `string[]`, optional)
-  - Use `true` to run the edge function first for every request, or a list of paths and glob patterns such as `["/", "/index.html", "/api/*"]`. A bare `*` is a wildcard within a path segment. Use `/files/%2A` to match a literal asterisk. Omit this field or use `false` for default routing.
+  - Use `true` to run the edge function first for every request, or a list of paths and glob patterns such as `["/", "/index.html", "/api/*"]`. Omit this field or use `false` for default routing.
+  - Local and cloud builds decode each path segment before interpreting wildcards. Both `"/files/*"` and `"/files/%2A"` use a wildcard. To match a literal asterisk, escape it with a backslash and write `"/files/\\*"` in `esa.jsonc`. Update existing literal `%2A` patterns before deploying.
 - **assets**: `object`
   - Static asset hosting settings. Optional. Includes:
     - **directory**: `string`
-      - Build output directory, e.g., `./public`, `./dist`, or `./build`. The directory to be hosted statically.
+      - Static asset paths such as `./dist` are relative to the project directory. A subproject can use `../shared` to reference another directory in the same Git repository. For uploads, paths and symlinks must stay within the extracted directory.
+      - Omit the field or use an empty string to fall back to the console setting or a default directory. Whitespace-only paths are invalid. Empty subdirectories do not count as deployable files.
     - **htmlHandling** (optional `string`)
       - Controls HTML path rewrites and redirects. Supported values are `autoTrailingSlash` (default), `forceTrailingSlash`, `dropTrailingSlash`, and `none`. With `none`, the static asset handler looks up the exact path. [HTML handling](https://www.alibabacloud.com/help/en/edge-security-acceleration/esa/user-guide/html-processing)
     - **notFoundStrategy?**: `string`

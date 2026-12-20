@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { intro, outro } from '@clack/prompts';
 import chalk from 'chalk';
 import { CommandModule, Argv, ArgumentsCamelCase } from 'yargs';
@@ -72,10 +74,18 @@ export async function handleCommit(argv: ArgumentsCamelCase): Promise<boolean> {
     })) as string;
   }
   logger.startSubStep('Generating code version');
+  const options = buildOverrides(argv);
+  // Historically commit resolves the entry from the invocation directory
+  // even when the project configuration was found in a parent directory.
+  if (argv.root === undefined && projectInfo.projectRoot !== process.cwd()) {
+    const entry = options.erEntry || projectInfo.projectConfig.entry;
+    if (typeof entry === 'string' && entry)
+      options.erEntry = path.resolve(entry);
+  }
   const res = await generateCodeVersion(
     projectInfo,
     description ?? '',
-    buildOverrides(argv),
+    options,
     (argv.environment as 'staging' | 'production') || 'production'
   );
   const { isSuccess } = res || {};

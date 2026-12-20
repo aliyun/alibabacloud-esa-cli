@@ -46,12 +46,20 @@ const main = () => {
   }
 
   const nodePath = getRuntimeNodePath();
+  // The cloud step supplies a separate pipe for logs and the EFC check. Inheriting
+  // stdio alone would only pass the three standard streams to the CLI.
+  const cloudChannel =
+    process.argv.includes('--request') &&
+    !process.argv.includes('--plan') &&
+    process.env.ESA_BUILD_REPORTING?.split(',').some(
+      (name) => name === 'command_output' || name === 'efc_check'
+    );
 
   const child = spawn(
     process.execPath,
     ['--no-warnings', ...process.execArgv, entryPath, ...process.argv.slice(2)],
     {
-      stdio: 'inherit',
+      stdio: cloudChannel ? ['inherit', 'inherit', 'inherit', 3] : 'inherit',
       env: {
         ...process.env,
         ...(nodePath ? { NODE_PATH: nodePath } : {})

@@ -6,8 +6,19 @@ import { version as esbuildVersion } from 'esbuild';
 
 import { createArchive } from './archive.js';
 import type { ArtifactStats } from './artifactStats.js';
-import { authorizePlan, writeFcConfig, type BackendResult } from './backend.js';
-import { checkProjectNode, pnpmLayout, runProjectCommand } from './commands.js';
+import {
+  authorizePlan,
+  checkBackendEntry,
+  efcCheckPhase,
+  writeFcConfig,
+  type BackendResult
+} from './backend.js';
+import { requestEfc ,
+  projectNodeVersion,
+  pnpmLayout,
+  runProjectCommand
+} from './commands.js';
+import { scanApi } from './detect.js';
 import { BuildInputFiles } from './inputFiles.js';
 import { packageLanguage } from './language/index.js';
 import { captureMeta, prepareMeta } from './meta/index.js';
@@ -16,7 +27,7 @@ import { describeArtifact, prepareOutput } from './output.js';
 import { resolveProjectPlan, type PlanOptions } from './plan.js';
 import { createPlanInput, readBuildRequest } from './request.js';
 import { unsupportedFrameworkWarning } from './resolve.js';
-import { compileRoutine } from './routine.js';
+import { compileRoutine, type RoutineFile } from './routine.js';
 import { BuildTools, readToolchain } from './toolchain.js';
 import type { BuildPlan, InitBuildDefaults, PlanInput } from './types.js';
 import { getVersionOptions } from './versionOptions.js';
@@ -39,13 +50,14 @@ interface Stage {
   reason?: string;
 }
 
-async function routineBytes(
+async function routineFiles(
   input: PlanInput,
   plan: BuildPlan,
-  warnings: string[]
+  warnings: string[],
+  sourceBoundary: string
 ) {
   try {
-    return await compileRoutine(input.projectRoot, plan);
+    return await compileRoutine(input, plan, sourceBoundary);
   } catch (cause) {
     const { code } = cause as NodeJS.ErrnoException;
     if (plan.erEntrySource !== 'default') throw cause;
@@ -127,12 +139,24 @@ export async function runBuild({
   }
   let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
   try {
-    const { plan, allowed, tools } = await step('configuration', async () => {
-      const tools = new BuildTools(readToolchain(toolchainPath).tools);
-      base.tools = tools.records;
-      const plan = await resolveProjectPlan(input, true);
-      return { plan, allowed: authorizePlan(input, plan), tools };
-    });
+    const { plan, allowed, tools, deferred } = await step(
+      'configuration',
+      async () => {
+        const tools = new BuildTools(readToolchain(toolchainPath).tools);
+        base.tools = tools.records;
+        const plan = await resolveProjectPlan(input, true);
+        const deferred =
+          reporting.has('efc_check') &&
+          input.capabilities?.efc === undefined &&
+          efcCheckPhase(plan) === 'afterInstall';
+        return {
+          plan,
+          allowed: authorizePlan(input, plan, deferred),
+          tools,
+          deferred
+        };
+      }
+    );
     warnings.push(...plan.warnings);
     const buildApplication =
       !plan.language && plan.needsApplicationBuild && !!plan.build.command;
@@ -142,14 +166,14 @@ export async function runBuild({
       (allowed && plan.requiresEfc)
     ) {
       versions.projectNode = await step('environment', () =>
-        checkProjectNode(input, plan)
+        projectNodeVersion(input)
       );
     } else skip('environment', 'no_project_commands');
 
     workspace = await step('workspace', () =>
       createWorkspace(input, plan, allowed, warnings, output.dir, inputs, tools)
     );
-    const { ctx } = workspace;
+    const { ctx, assetBoundary, workspaceOutput } = workspace;
     ctx.artifactStats = artifactStats;
     if (artifactStats) {
       ctx.reportedDetection = {
@@ -216,6 +240,13 @@ export async function runBuild({
       });
     }
     await command('install', plan.install.required);
+    if (deferred) {
+      const needed =
+        plan.needsApplicationBuild ||
+        (plan.allowStandaloneHandlers && scanApi(ctx.root).handlers);
+      ctx.allowed = needed && (await requestEfc());
+      checkBackendEntry(plan, ctx.allowed);
+    }
     const finishMeta = meta
       ? await step('prepare', () => prepareMeta(ctx, nuxtStart))
       : undefined;
@@ -235,7 +266,7 @@ export async function runBuild({
       let result: BackendResult;
       if (plan.language) result = await packageLanguage(ctx);
       else if (finishMeta) result = await finishMeta();
-      else if (prebuilt) return { hasBackend: allowed };
+      else if (prebuilt) return { hasBackend: ctx.allowed };
       else result = { hasBackend: await packageNode(ctx) };
       if (result.hasBackend) await writeFcConfig(ctx, result);
       else if (
@@ -256,13 +287,13 @@ export async function runBuild({
       stages.pop();
       skip(
         'backend',
-        !allowed && plan.requiresEfc ? 'efc_not_allowed' : 'not_required'
+        !ctx.allowed && plan.requiresEfc ? 'efc_not_allowed' : 'not_required'
       );
     }
-    let routine: Uint8Array | undefined;
+    let routine: RoutineFile[] | undefined;
     if (plan.erEntry) {
       routine = await step('routine', () =>
-        routineBytes(execution, plan, warnings)
+        routineFiles(execution, plan, warnings, assetBoundary)
       );
       if (routine) ctx.log('Build er file successfully: routine/index.js');
       if (!routine) {
@@ -307,6 +338,8 @@ export async function runBuild({
         log: ctx.log,
         pcgPacked,
         projectRoot: ctx.root,
+        assetBoundary,
+        workspaceOutput,
         assetsDirectory:
           backend.assetsDirectory ??
           inferredTemplateAssets ??
@@ -321,7 +354,10 @@ export async function runBuild({
           : undefined,
         generatedAssetsDir: backend.generatedAssetsDir,
         inputs,
-        ignorePaths: fcFiles
+        ignorePaths: prebuilt ? fcFiles : [],
+        excludeFallbackFc:
+          plan.frameworkMode === 'unsupported' ||
+          (!!plan.language && !backend.hasBackend)
       });
       if (pcgPacked) ctx.log('pcg artifacts packed: index.zip');
       const artifact = await describeArtifact(output.tempZip);

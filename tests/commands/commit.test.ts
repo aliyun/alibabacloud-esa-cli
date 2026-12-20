@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { vi, expect, describe, it, beforeEach, afterEach } from 'vitest';
 import yargs from 'yargs/yargs';
 
@@ -22,7 +24,7 @@ vi.mock('../../src/libs/logger.js', () => ({
 }));
 
 const projectInfo = {
-  projectRoot: '/project',
+  projectRoot: process.cwd(),
   projectConfig: { name: 'test-project', entry: 'index.js', minify: true },
   projectName: 'test-project'
 };
@@ -58,6 +60,29 @@ describe('handleCommit', () => {
     expect(await handleCommit(baseArgv)).toBe(false);
     expect(commonUtils.generateCodeVersion).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { args: [], entry: 'index.js' },
+    { args: ['../shared/edge.js'], entry: '../shared/edge.js' }
+  ])(
+    'resolves $entry from the commit directory when the config is above it',
+    async ({ args, entry }) => {
+      const parent = {
+        ...projectInfo,
+        projectRoot: path.dirname(process.cwd())
+      };
+      vi.mocked(commonUtils.validateAndInitializeProject).mockResolvedValue(
+        parent
+      );
+      await handleCommit(await parse(...args, '-d', 'test'));
+      expect(commonUtils.generateCodeVersion).toHaveBeenCalledWith(
+        parent,
+        'test',
+        { erEntry: path.resolve(entry) },
+        'production'
+      );
+    }
+  );
 
   it('passes the validated snapshot once with no implicit build flags', async () => {
     expect(await handleCommit(await parse('--description', 'Release'))).toBe(

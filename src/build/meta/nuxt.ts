@@ -97,7 +97,7 @@ interface NuxtConfig {
 }
 
 // Nuxt config is executable project code. Only load it after a real build, in
-// its own process with the project's Node version and filtered environment.
+// its own process with the project's Node version and environment.
 function readConfig(ctx: BackendContext): Promise<NuxtConfig> {
   return new Promise((resolve, reject) => {
     const child = spawn('node', ['--input-type=module', '-e', loadConfig], {

@@ -237,8 +237,23 @@ describe('routineUtils', () => {
       expect(checkIsLoginSuccess).toHaveBeenCalledWith({
         name: 'config-project'
       });
-      expect(ensureRoutineExists).not.toHaveBeenCalled();
+      expect(ensureRoutineExists).toHaveBeenCalledWith('config-project');
+      expect(checkIsLoginSuccess).toHaveBeenCalledBefore(ensureRoutineExists);
       expect(logger.endSubStep).toHaveBeenCalledWith('Logged in');
+    });
+
+    it('defaults to the invoking directory when a parent config has no name', async () => {
+      fs.writeFileSync(path.join(root, 'esa.jsonc'), '{}');
+      const nested = path.join(root, 'www');
+      fs.mkdirSync(nested);
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(nested);
+      try {
+        const result = await validateAndInitializeProject();
+        expect(result).toMatchObject({ projectRoot: root, projectName: 'www' });
+        expect(ensureRoutineExists).toHaveBeenCalledWith('www');
+      } finally {
+        cwd.mockRestore();
+      }
     });
 
     it('should return null when login check fails', async () => {
@@ -321,12 +336,23 @@ describe('routineUtils', () => {
             '!/api/private/*',
             '/v?/users',
             '/literal/%2A',
-            '/encoded/%2A',
+            '/encoded/*',
             '/literal/%3F',
             '/literal/%21'
           ]
         }
       },
+      ...[
+        ['/%2A', '/*'],
+        ['/%3f', '/?'],
+        ['/%21', '/!'],
+        ['/%5C*', '/%2A'],
+        ['/e%CC%81', '/e%CC%81']
+      ].map(([route, encoded]) => ({
+        label: 'cloud route encoding for ' + route,
+        config: { edgeFunctionFirst: [route] },
+        expected: { EdgeFunctionFirst: [encoded] }
+      })),
       {
         label: 'no version settings',
         config: { assets: { directory: './dist' } },
@@ -367,7 +393,8 @@ describe('routineUtils', () => {
         expect(
           server.CreateRoutineWithAssetsCodeVersion
         ).toHaveBeenCalledOnce();
-        const [request] = server.CreateRoutineWithAssetsCodeVersion.mock.calls[0];
+        const [request] =
+          server.CreateRoutineWithAssetsCodeVersion.mock.calls[0];
         expect(request).toStrictEqual({
           Name: 'test-project',
           CodeDescription: 'test description',
@@ -375,7 +402,7 @@ describe('routineUtils', () => {
           ExtraInfo: JSON.stringify({ Source: 'CLI' }),
           ...(expected ? { ConfOptions: expected } : {})
         });
-        expect(ensureRoutineExists).toHaveBeenCalledWith('test-project');
+        expect(ensureRoutineExists).not.toHaveBeenCalled();
         expect(server.uploadToOss.mock.calls[0][1]).toEqual(
           fs.readFileSync(path.join(root, '.esa/build/index.zip'))
         );
@@ -548,6 +575,10 @@ describe('routineUtils', () => {
       });
 
       expect(result).toBe(true);
+      expect(ensureRoutineExists).toHaveBeenCalledWith('test-project');
+      expect(ensureRoutineExists).toHaveBeenCalledBefore(
+        server.createRoutineCodeDeployment
+      );
       expect(server.createRoutineCodeDeployment).toHaveBeenCalledWith(
         expect.objectContaining({
           Name: 'test-project',

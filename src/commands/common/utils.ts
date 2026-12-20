@@ -113,7 +113,7 @@ export async function validateAndInitializeProject(
   const projectName =
     name ||
     (typeof projectConfig.name === 'string' && projectConfig.name) ||
-    path.basename(projectRoot);
+    path.basename(process.cwd());
   if (!projectName) {
     logger.notInProject();
     return null;
@@ -125,6 +125,7 @@ export async function validateAndInitializeProject(
     return null;
   }
   logger.endSubStep('Logged in');
+  await ensureRoutineExists(projectName);
   return { projectRoot, projectName, projectConfig };
 }
 
@@ -193,7 +194,6 @@ export async function generateCodeVersion(
   // Log paths from the verified deployment ZIP, including generated files.
   for (const entry of files.slice(0, 300)) logger.log(entry.entryName);
   if (files.length > 300) logger.log(`... ${files.length - 300} more files`);
-  await ensureRoutineExists(project.projectName);
   const { ConfOptions } = result.versionOptions;
   return commitRoutineWithAssets(
     {

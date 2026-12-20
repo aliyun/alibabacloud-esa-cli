@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -6,6 +7,7 @@ import {
   readdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   mkdirSync,
   realpathSync
@@ -103,7 +105,7 @@ describe('offline build planning and project configuration', () => {
   };
 
   it.each([true, false])(
-    'does not deploy FC files found in a cloud upload (complete pair: %s)',
+    'keeps FC files under the selected upload root as static assets only (complete pair: %s)',
     async (complete) => {
       mkdirSync(join(projectDir, 'fc'));
       writeFileSync(join(projectDir, 'fc/conf.jsonc'), '{}');
@@ -129,7 +131,48 @@ describe('offline build planning and project configuration', () => {
           .getEntries()
           .filter((file) => !file.isDirectory)
           .map((file) => file.entryName)
-      ).toEqual(['assets/index.html']);
+      ).toEqual([
+        ...(complete ? ['assets/fc/code.zip'] : []),
+        'assets/fc/conf.jsonc',
+        'assets/index.html'
+      ]);
+    }
+  );
+
+  it.each(['local', 'cloud', 'unsupported'])(
+    'handles user files named dist/fc like the cloud builder (%s)',
+    async (mode) => {
+      mkdirSync(join(projectDir, 'dist/fc'), { recursive: true });
+      writeFileSync(join(projectDir, 'dist/fc/code.zip'), 'user bytes');
+      writeFileSync(join(projectDir, 'dist/fc/conf.jsonc'), '{}');
+      writeFileSync(join(projectDir, 'dist/fc/notice.txt'), 'notice');
+      writeFileSync(
+        join(projectDir, 'esa.jsonc'),
+        JSON.stringify({ assets: { directory: 'dist' } })
+      );
+      const args = ['build'];
+      if (mode !== 'local') {
+        writeFileSync(
+          join(projectDir, 'input.json'),
+          JSON.stringify({
+            ...request,
+            console: mode === 'unsupported' ? { framework: 'Unknown' } : {}
+          })
+        );
+        args.push('--request', 'input.json');
+      }
+      const result = await cli(...args);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+      expect(zip.getEntry('fc/code.zip')).toBeNull();
+      expect(zip.readAsText('assets/fc/notice.txt')).toBe('notice');
+      if (mode === 'unsupported') {
+        expect(zip.getEntry('assets/fc/code.zip')).toBeNull();
+        expect(zip.getEntry('assets/fc/conf.jsonc')).toBeNull();
+      } else {
+        expect(zip.readAsText('assets/fc/code.zip')).toBe('user bytes');
+        expect(zip.readAsText('assets/fc/conf.jsonc')).toBe('{}');
+      }
     }
   );
 
@@ -269,13 +312,262 @@ describe('offline build planning and project configuration', () => {
     }
   });
 
-  it('runs cloud static commands on a copy without either job input or its hard link', async () => {
+  it.each([true, false])(
+    'plans the effective default install after EFC authorization (%s)',
+    async (efc) => {
+      writeFileSync(
+        join(projectDir, 'package.json'),
+        JSON.stringify({
+          dependencies: { next: '15.0.0' },
+          scripts: { build: 'next build' }
+        })
+      );
+      writeFileSync(
+        join(projectDir, 'pnpm-lock.yaml'),
+        "lockfileVersion: '9.0'"
+      );
+      writeFileSync(
+        join(projectDir, 'job.json'),
+        JSON.stringify({ ...request, console: {}, capabilities: { efc } })
+      );
+      const output = await cli('build', '--plan', '--request', 'job.json');
+      expect(output.exitCode, output.stderr).toBe(0);
+      expect(JSON.parse(output.stdout)).toMatchObject({
+        install: {
+          command: efc ? 'pnpm install' : '',
+          required: efc,
+          source: efc ? 'default' : 'none'
+        },
+        needsApplicationBuild: efc
+      });
+      expect(existsSync(join(projectDir, 'node_modules'))).toBe(false);
+    }
+  );
+
+  it.each(['.', 'apps/site'])(
+    'builds in the original Git checkout with history available at %s',
+    async (root) => {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, {
+          cwd: projectDir,
+          encoding: 'utf8',
+          env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: '1' }
+        }).trim();
+      git('init', '-q', '-b', 'main');
+      git(
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.org',
+        'commit',
+        '-qm',
+        'fixture',
+        '--allow-empty'
+      );
+      git('tag', 'release');
+      writeFileSync(join(projectDir, 'shared'), 'shared');
+      git('add', 'shared');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'shared');
+      git('tag', 'current');
+      const original = git('rev-parse', 'HEAD');
+      const project = join(projectDir, root);
+      mkdirSync(project, { recursive: true });
+      writeFileSync(join(project, 'package.json'), '{"name":"site"}');
+      writeFileSync(
+        join(projectDir, 'job.json'),
+        JSON.stringify({
+          ...request,
+          projectDir: root,
+          console: {
+            framework: 'Others',
+            installCommand: '',
+            buildCommand: 'node build.cjs',
+            assetsDirectory: 'dist'
+          }
+        })
+      );
+      writeFileSync(
+        join(project, 'build.cjs'),
+        [
+          "const fs = require('node:fs');",
+          "const git = (...args) => require('node:child_process').execFileSync('git', args, { encoding: 'utf8' }).trim();",
+          "const metadata = git('rev-parse', '--absolute-git-dir');",
+          "if (git('describe', '--tags', '--dirty') !== 'current') process.exit(83);",
+          "const head = fs.readFileSync(metadata + '/HEAD', 'utf8').trim();",
+          "fs.mkdirSync('dist');",
+          "fs.writeFileSync('dist/index.html', [head, git('rev-parse', 'HEAD'), git('describe', '--tags')].join('|'));",
+          "fs.copyFileSync(git('rev-parse', '--show-toplevel') + '/shared', 'dist/shared');"
+        ].join('\n')
+      );
+      const result = await cli(
+        'build',
+        '--request',
+        'job.json',
+        '--out-dir',
+        'out'
+      );
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(git('rev-parse', 'HEAD')).toBe(original);
+      const zip = new AdmZip(join(projectDir, 'out/index.zip'));
+      expect(zip.readAsText('assets/index.html')).toBe(
+        'ref: refs/heads/main|' + original + '|current'
+      );
+      expect(zip.readAsText('assets/shared')).toBe('shared');
+      expect(existsSync(join(project, 'dist/index.html'))).toBe(true);
+    }
+  );
+
+  it('uses other checkout files and builds into a shared directory in place', async () => {
+    mkdirSync(join(projectDir, 'apps/site'), { recursive: true });
+    mkdirSync(join(projectDir, 'apps/shared'));
+    mkdirSync(join(projectDir, 'apps/css'));
+    writeFileSync(join(projectDir, 'apps/css/style.css'), 'body {}');
+    symlinkSync('../css/style.css', join(projectDir, 'apps/shared/site.css'));
+    writeFileSync(join(projectDir, 'apps/shared/keep.txt'), 'existing');
+    writeFileSync(join(projectDir, 'other.txt'), 'unrelated');
+    writeFileSync(
+      join(projectDir, 'apps/site/package.json'),
+      '{"name":"site"}'
+    );
+    writeFileSync(
+      join(projectDir, 'apps/site/build.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "if (fs.readFileSync('../../other.txt','utf8') !== 'unrelated') process.exit(29);",
+        "fs.writeFileSync('../shared/index.html', 'built');"
+      ].join('\n')
+    );
+    writeFileSync(
+      join(projectDir, 'job.json'),
+      JSON.stringify({
+        ...request,
+        projectDir: 'apps/site',
+        console: {
+          framework: 'Others',
+          installCommand: '',
+          buildCommand: 'node build.cjs',
+          assetsDirectory: '../shared'
+        }
+      })
+    );
+    const result = await cli(
+      'build',
+      '--request',
+      'job.json',
+      '--out-dir',
+      'out'
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, 'out/index.zip'));
+    expect(zip.readAsText('assets/keep.txt')).toBe('existing');
+    expect(zip.readAsText('assets/site.css')).toBe('body {}');
+    expect(zip.readAsText('assets/index.html')).toBe('built');
+    expect(readFileSync(join(projectDir, 'apps/shared/index.html'), 'utf8')).toBe('built');
+  });
+
+  it('recognizes a local checkout with a Git pointer without following it outside the repository', async () => {
+    execFileSync(
+      'git',
+      ['init', '-q', '--separate-git-dir', join(workspace, 'metadata')],
+      {
+        cwd: projectDir,
+        env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: '1' }
+      }
+    );
+    mkdirSync(join(projectDir, 'app'));
+    mkdirSync(join(projectDir, 'shared'));
+    writeFileSync(join(projectDir, 'shared/index.html'), 'shared');
+    const result = await runCli(
+      ['build', '--prebuilt', '--assets', '../shared', '--out-dir', 'out'],
+      {
+        cwd: join(projectDir, 'app'),
+        env: { HOME: home }
+      }
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, 'app/out/index.zip'));
+    expect(zip.readAsText('assets/index.html')).toBe('shared');
+  });
+
+  it.each([
+    ['git', '../../outside'],
+    ['upload', '../shared'],
+    ['git', '../out']
+  ])(
+    'rejects %s assets outside the source or inside the output (%s)',
+    async (sourceOrigin, directory) => {
+      mkdirSync(join(projectDir, 'site'));
+      mkdirSync(join(projectDir, 'shared'));
+      mkdirSync(join(workspace, 'outside'));
+      writeFileSync(join(projectDir, 'shared/index.html'), 'shared');
+      writeFileSync(join(workspace, 'outside/index.html'), 'external');
+      writeFileSync(
+        join(projectDir, 'job.json'),
+        JSON.stringify({
+          ...request,
+          projectDir: 'site',
+          sourceOrigin,
+          contentKind: 'assets',
+          console: { assetsDirectory: directory }
+        })
+      );
+      const result = await cli(
+        'build',
+        '--request',
+        'job.json',
+        '--out-dir',
+        'out'
+      );
+      expect(result.exitCode).toBe(1);
+      expect(
+        JSON.parse(readFileSync(join(projectDir, 'out/result.json'), 'utf8'))
+      ).toMatchObject({
+        error: { code: 'INVALID_ASSET_PATH' }
+      });
+      expect(existsSync(join(projectDir, 'out/index.zip'))).toBe(false);
+    }
+  );
+
+  it('does not fall back to the console when the selected assets directory contains only whitespace', async () => {
+    const file = join(projectDir, 'job.json');
+    const config = join(projectDir, 'esa.jsonc');
+    const plan = () => cli('build', '--plan', '--request', 'job.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...request,
+        console: { assetsDirectory: 'public site' }
+      })
+    );
+    writeFileSync(config, JSON.stringify({ assets: { directory: ' \t ' } }));
+    const invalid = await plan();
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain('esa.jsonc assets.directory');
+    writeFileSync(config, JSON.stringify({ assets: { directory: '' } }));
+    expect(JSON.parse((await plan()).stdout).assetsDirectory).toBe(
+      'public site'
+    );
+    writeFileSync(
+      file,
+      JSON.stringify({ ...request, console: { assetsDirectory: '  ' } })
+    );
+    expect((await plan()).stderr).toContain('ESA console AssetsDirectory');
+    writeFileSync(config, JSON.stringify({ assets: { directory: ' valid ' } }));
+    expect(JSON.parse((await plan()).stdout).assetsDirectory).toBe(' valid ');
+    const invalidOption = await cli('build', '--plan', '--assets', '  ');
+    expect(invalidOption.exitCode).toBe(1);
+    expect(invalidOption.stderr).toContain('--assets');
+  });
+
+  it('runs cloud commands in the checkout and preserves existing project files', async () => {
     writeFileSync(
       join(projectDir, 'tools.json'),
       JSON.stringify(readToolchain())
     );
     linkSync(join(projectDir, 'tools.json'), join(projectDir, 'another.json'));
-    writeFileSync(join(projectDir, 'package.json'), '{"name":"static"}');
+    mkdirSync(join(projectDir, '.pcg'));
+    writeFileSync(join(projectDir, '.pcg/example'), 'once');
+    writeFileSync(join(projectDir, 'package.json'), '{"name":"static","engines":{"node":">=99"}}');
     writeFileSync(
       join(projectDir, 'job.json'),
       JSON.stringify({
@@ -292,8 +584,8 @@ describe('offline build planning and project configuration', () => {
       join(projectDir, 'build.cjs'),
       [
         "const fs = require('node:fs');",
-        "if (['tools.json','another.json','job.json'].some(f => fs.existsSync(f))) process.exit(83);",
-        "fs.mkdirSync('dist'); fs.writeFileSync('dist/index.html','once');"
+        "if (['tools.json','another.json','job.json'].some(f => !fs.existsSync(f))) process.exit(83);",
+        "fs.mkdirSync('dist'); fs.copyFileSync('.pcg/example','dist/index.html');"
       ].join('\n')
     );
     const result = await cli(
@@ -308,7 +600,7 @@ describe('offline build planning and project configuration', () => {
     expect(result.stdout).toContain('Copying assets directory: dist');
     expect(result.stdout).not.toContain('node build.cjs');
     expect(result.stdout).not.toContain('using pcg build path.');
-    expect(existsSync(join(projectDir, 'dist'))).toBe(false);
+    expect(readFileSync(join(projectDir, 'dist/index.html'), 'utf8')).toBe('once');
     expect(
       new AdmZip(join(projectDir, '.esa/build/index.zip')).readAsText(
         'assets/index.html'
@@ -484,7 +776,9 @@ describe('offline build planning and project configuration', () => {
       join(projectDir, 'prepare.cjs'),
       `
       const fs=require('fs');
-      if (process.env.ESA_ACCESS_KEY_SECRET || process.env.RWASign) process.exit(91);
+      if (process.env.ESA_ACCESS_KEY_SECRET !== 'fixture-key' ||
+          process.env.RWASign !== 'fixture-sign' ||
+          process.env.NPM_TOKEN !== 'fixture-npm') process.exit(91);
       fs.appendFileSync('steps',process.argv[2]+'\\n');
       if (process.argv[2] === 'install') fs.writeFileSync('esa.jsonc','{}');
       else {
@@ -512,8 +806,9 @@ describe('offline build planning and project configuration', () => {
       cwd: projectDir,
       env: {
         HOME: home,
-        ESA_ACCESS_KEY_SECRET: 'not-for-child',
-        RWASign: 'test'
+        ESA_ACCESS_KEY_SECRET: 'fixture-key',
+        RWASign: 'fixture-sign',
+        NPM_TOKEN: 'fixture-npm'
       }
     });
     expect(result.exitCode, result.stderr).toBe(0);
@@ -528,6 +823,7 @@ describe('offline build planning and project configuration', () => {
     const report = JSON.parse(
       readFileSync(join(output, 'result.json'), 'utf8')
     );
+    expect(JSON.stringify(report)).not.toMatch(/fixture-(key|sign|npm)/);
     expect(report).toMatchObject({
       schemaVersion: 1,
       status: 'success',
@@ -540,11 +836,50 @@ describe('offline build planning and project configuration', () => {
         ConfOptions: {
           NotFoundStrategy: 'SinglePageApplication',
           HtmlHandling: 'auto',
-          EdgeFunctionFirst: ['/x/%2A', '/literal/%2A', '/edge/*']
+          EdgeFunctionFirst: ['/x/*', '/literal/%2A', '/edge/*']
         }
       }
     });
     expect(JSON.stringify(report)).not.toContain('prepare.cjs');
+  });
+
+  it('compares integer artifact sizes directly to fractional cloud byte limits', async () => {
+    writeFileSync(join(projectDir, 'index.html'), 'page');
+    const build = (maxSingleAssetBytes: number, maxZipBytes: number) => {
+      writeFileSync(
+        join(projectDir, 'job.json'),
+        JSON.stringify({
+          ...request,
+          console: {},
+          limits: { maxSingleAssetBytes, maxZipBytes }
+        })
+      );
+      return cli(
+        'build',
+        '--request',
+        'job.json',
+        '--prebuilt',
+        '--assets',
+        '.',
+        '--out-dir',
+        'out'
+      );
+    };
+    const ok = await build(4.1, 0.1 * 1024 ** 3);
+    expect(ok.exitCode, ok.stderr).toBe(0);
+    const bytes = readFileSync(join(projectDir, 'out/index.zip')).length;
+    for (const [single, zip] of [
+      [3.9, bytes + 0.1],
+      [4.1, bytes - 0.1]
+    ]) {
+      const failed = await build(single, zip);
+      expect(failed.exitCode).toBe(1);
+      expect(
+        JSON.parse(readFileSync(join(projectDir, 'out/result.json'), 'utf8'))
+      ).toMatchObject({
+        error: { stage: 'package', code: 'QUOTA_EXCEEDED' }
+      });
+    }
   });
 
   it('packages prebuilt assets without recursive output and drops the old ZIP after a quota failure', async () => {
@@ -821,7 +1156,10 @@ describe('offline build planning and project configuration', () => {
     { schemaVersion: 2 },
     { projectDir: '..' },
     { console: { token: 'sensitive' } },
-    { limits: { maxAssetFiles: -1 } }
+    { limits: { maxAssetFiles: -1 } },
+    { limits: { maxAssetFiles: 0.5 } },
+    { limits: { maxZipBytes: -0.1 } },
+    { limits: { maxSingleAssetBytes: '1.5' } }
   ])(
     'rejects invalid request fields before writing a plan (%#)',
     async (invalid) => {
@@ -923,7 +1261,7 @@ describe('publishing with the unified build', () => {
       const expected = {
         NotFoundStrategy: 'SinglePageApplication',
         HtmlHandling: 'auto',
-        EdgeFunctionFirst: ['/existing/%2A', '/literal/%2A', '/assets/*']
+        EdgeFunctionFirst: ['/existing/*', '/literal/%2A', '/assets/*']
       };
       expect(report.versionOptions.ConfOptions).toEqual(expected);
       expect(cloud.uploads).toHaveLength(1);
@@ -1022,7 +1360,7 @@ describe('publishing with the unified build', () => {
     expect(existsSync(child())).toBe(false);
   });
 
-  it('exits with a failure if a project cannot be created after a successful build', async () => {
+  it('stops before building if project creation fails', async () => {
     const missing = 'unavailable-project';
     cloud.rejectAction('CreateRoutine');
     writeProject({ name: missing, assets: { directory: 'public' } });
@@ -1030,10 +1368,7 @@ describe('publishing with the unified build', () => {
     writeFileSync(join(child(), 'public/index.html'), 'fixture');
     const result = await invoke('commit', '--prebuilt', '-d', 'test');
     expect(result.exitCode).toBe(1);
-    expect(
-      JSON.parse(readFileSync(join(child(), '.esa/build/result.json'), 'utf8'))
-        .status
-    ).toBe('success');
+    expect(existsSync(join(child(), '.esa/build/result.json'))).toBe(false);
     expect(cloud.requests).toContainEqual({
       action: 'CreateRoutine',
       projectName: missing
@@ -1044,10 +1379,10 @@ describe('publishing with the unified build', () => {
   });
 
   it.each(['commit', 'deploy'])(
-    '%s reports a failed build before creating a project, version or deployment',
+    '%s ensures the project exists before building and does not publish a failed build',
     async (command) => {
       writeProject({
-        name: 'not-created',
+        name: 'new-project',
         buildCommand: 'node fail.cjs',
         assets: { directory: 'public' }
       });
@@ -1064,7 +1399,7 @@ describe('publishing with the unified build', () => {
       });
       expect(
         cloud.calls.filter((action) => action.startsWith('Create'))
-      ).toEqual([]);
+      ).toEqual(['CreateRoutine']);
       expect(cloud.uploads).toHaveLength(0);
       expect(cloud.deployments).toHaveLength(0);
     }

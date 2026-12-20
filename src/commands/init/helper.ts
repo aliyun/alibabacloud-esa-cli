@@ -533,8 +533,6 @@ export const createProject = async (initParams: initParams) => {
       `${command} ${initParams.name} ${templateFlag} ${extraParams}`.trim();
     const res = await execWithLoginShell(full, {
       interactive: true,
-      env: commandEnvironment(process.cwd()),
-      inheritEnv: false,
       startText: `Starting to execute framework command ${chalk.gray(full)}`,
       doneText: `Framework command executed  ${chalk.gray(full)}`
     });
@@ -554,8 +552,6 @@ export const installDependencies = async (initParams: initParams) => {
   const { packageManager } = analyzeProject(targetPath);
   const res = await execCommand([packageManager.name, 'install'], {
     cwd: targetPath,
-    env: commandEnvironment(targetPath),
-    inheritEnv: false,
     useSpinner: true,
     silent: true,
     startText: 'Installing dependencies',
@@ -681,8 +677,6 @@ export const installESACli = async (initParams: initParams) => {
   const add = manager === 'npm' ? 'install' : 'add';
   const res = await execCommand([manager, add, '-D', 'esa-cli'], {
     cwd: targetPath,
-    env: commandEnvironment(targetPath),
-    inheritEnv: false,
     useSpinner: true,
     silent: true,
     startText: 'Installing ESA CLI',

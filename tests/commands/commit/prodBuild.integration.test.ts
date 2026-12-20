@@ -64,6 +64,33 @@ describe('deployment archives produced by esa build', () => {
     return root;
   }
 
+  it.each(['relative', 'absolute', 'link'])(
+    'resolves a %s shared ER entry outside the local handler workspace',
+    async (mode) => {
+      const checkout = project({
+        'shared/edge.js': 'export default "shared-entry";',
+        'app/api/index.ts': 'export default () => new Response("hello");'
+      });
+      const root = path.join(checkout, 'app');
+      const entry =
+        mode === 'absolute'
+          ? path.join(checkout, 'shared/edge.js')
+          : mode === 'link'
+            ? 'linked.js'
+            : '../shared/edge.js';
+      if (mode === 'link')
+        fs.symlinkSync('../shared/edge.js', path.join(root, entry));
+      fs.writeFileSync(path.join(root, 'esa.jsonc'), JSON.stringify({ entry }));
+      const { runBuild } = await import('../../../src/build/execute.js');
+      const { default: AdmZip } = await import('adm-zip');
+      const { outDir } = await runBuild({ root, cliOptions: {} });
+      const zip = new AdmZip(path.join(outDir, 'index.zip'));
+      expect(zip.readAsText('routine/index.js')).toContain('shared-entry');
+      expect(zip.getEntry('fc/code.zip')).toBeTruthy();
+    },
+    30000
+  );
+
   it('compiles typed handlers and ER, normalizes EFC settings and leaves configuration intact', async () => {
     const config = JSON.stringify({
       framework: null,

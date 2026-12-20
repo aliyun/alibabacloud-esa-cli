@@ -2,6 +2,7 @@ import { lstat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { ArtifactStats } from './artifactStats.js';
+import { pnpmLauncher } from './commands.js';
 import type { BuildTools } from './toolchain.js';
 import type { BuildPlan, PlanInput } from './types.js';
 
@@ -71,20 +72,39 @@ export function nodeRuntime(
   );
 }
 
-export function authorizePlan(input: PlanInput, plan: BuildPlan) {
+// The cloud step prepares package managers from --plan before running build.
+// The legacy worker only asks early when authorization changes what to install.
+// Other projects can create handlers during installation.
+export function efcCheckPhase(plan: BuildPlan) {
+  if (plan.frameworkMode === 'unsupported') return 'none';
+  if (
+    plan.language ||
+    plan.legacyEfcFallback ||
+    (plan.needsApplicationBuild &&
+      plan.frameworkMode !== 'legacy' &&
+      plan.build.kind === 'none') ||
+    (plan.needsApplicationBuild &&
+      plan.install.required &&
+      plan.tasks.includes('backend') &&
+      pnpmLauncher(plan))
+  )
+    return 'beforeInstall';
+  if (
+    plan.needsApplicationBuild ||
+    (plan.allowStandaloneHandlers &&
+      (plan.requiresEfc || plan.install.required))
+  )
+    return 'afterInstall';
+  return 'none';
+}
+
+// Resolve permission-dependent commands the same way on both invocations.
+export function resolveEfcCommands(input: PlanInput, plan: BuildPlan) {
   // Only direct local builds can generate a preview without platform input.
   const allowed =
     plan.frameworkMode !== 'unsupported' &&
     (input.requestMode ? input.capabilities?.efc === true : true);
   if (plan.language) return allowed;
-  if (plan.frameworkMode !== 'unsupported')
-    nodeRuntime(input.projectConfig ?? {}, input.environment?.nodeVersion);
-  if (
-    !allowed &&
-    (plan.backendEntrySource === 'config' || plan.backendEntrySource === 'cli')
-  ) {
-    throw new Error('regionFunction.entry requires EFC deployment permission.');
-  }
   const fallback = plan.legacyEfcFallback;
   if (
     fallback ||
@@ -107,6 +127,28 @@ export function authorizePlan(input: PlanInput, plan: BuildPlan) {
     }
   }
   return allowed;
+}
+
+export function authorizePlan(
+  input: PlanInput,
+  plan: BuildPlan,
+  deferred = false
+) {
+  const allowed = resolveEfcCommands(input, plan);
+  if (plan.language) return allowed;
+  if (plan.frameworkMode !== 'unsupported')
+    nodeRuntime(input.projectConfig ?? {}, input.environment?.nodeVersion);
+  if (!deferred) checkBackendEntry(plan, allowed);
+  return allowed;
+}
+
+export function checkBackendEntry(plan: BuildPlan, allowed: boolean) {
+  if (
+    !allowed &&
+    (plan.backendEntrySource === 'config' || plan.backendEntrySource === 'cli')
+  ) {
+    throw new Error('regionFunction.entry requires EFC deployment permission.');
+  }
 }
 
 export async function checkFcFiles(directory: string, generated: boolean) {

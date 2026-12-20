@@ -1,38 +1,9 @@
 import { promises as fs } from 'node:fs';
-import path from 'node:path';
 
 import { ProjectDetector } from '@alicloud-esa/framework-checker';
 
 import type { BackendContext } from '../backend.js';
-import { metaFrameworks } from '../detect.js';
-
-async function handlerFiles(dir: string): Promise<string[]> {
-  const files: string[] = [];
-  async function visit(folder: string) {
-    let children;
-    try {
-      children = await fs.readdir(folder, { withFileTypes: true });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return;
-      throw error;
-    }
-    for (const file of children) {
-      if (file.name.startsWith('.') || file.name === 'node_modules') continue;
-      const name = path.join(folder, file.name);
-      if (file.isDirectory()) await visit(name);
-      else if (
-        file.isFile() &&
-        /\.[mc]?[jt]s$/.test(file.name) &&
-        !/\.(?:test|spec)\.[mc]?[jt]s$|\.d\.[mc]?ts$/.test(file.name)
-      ) {
-        files.push(name);
-      }
-    }
-  }
-  await visit(dir);
-  return files;
-}
+import { metaFrameworks, scanApi } from '../detect.js';
 
 function shouldRecheck(ctx: BackendContext): boolean {
   const { plan } = ctx;
@@ -96,11 +67,12 @@ export async function packageNode(ctx: BackendContext): Promise<boolean> {
       'regionFunction.entry requires a source project using the Node.js backend framework build path.'
     );
   }
-  const files =
-    !backend && plan.allowStandaloneHandlers
-      ? await handlerFiles(path.join(root, 'api'))
-      : [];
-  if (!backend && !files.length) return false;
+  let files: string[] | undefined;
+  if (!backend) {
+    if (!plan.allowStandaloneHandlers) return false;
+    files = [];
+    if (!scanApi(root, files).handlers) return false;
+  }
 
   // Keep the compiler and dependency tracer off the ordinary static path.
   const { writeNodeRuntime } = await import('./runtime.js');

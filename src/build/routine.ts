@@ -6,7 +6,8 @@ import { lessLoader } from 'esbuild-plugin-less';
 
 import { NODE_EXTERNALS } from '../commands/common/constant.js';
 
-import type { BuildPlan } from './types.js';
+import { within } from './assetPaths.js';
+import type { BuildPlan, PlanInput } from './types.js';
 
 // TestStep also allows these runtime-provided modules.
 const externals = [
@@ -19,7 +20,7 @@ const externals = [
 function invalidEntry() {
   return Object.assign(
     new Error(
-      'The edge function entry must stay inside the project directory.'
+      'The edge function entry must stay inside the source repository or extracted upload directory.'
     ),
     {
       code: 'INVALID_ENTRY'
@@ -27,24 +28,17 @@ function invalidEntry() {
   );
 }
 
-function assertInside(root: string, file: string) {
-  const relative = path.relative(root, file);
-  if (
-    relative === '..' ||
-    relative.startsWith('..' + path.sep) ||
-    path.isAbsolute(relative)
-  ) {
-    throw invalidEntry();
-  }
-}
-
-async function resolveEntry(projectRoot: string, plan: BuildPlan) {
+async function resolveEntry(
+  projectRoot: string,
+  plan: BuildPlan,
+  boundary?: string
+) {
   const root = await realpath(projectRoot);
-  // A single leading slash in a TestStep setting means the project root.
+  // Only cloud configuration treats a leading slash as project-relative.
   const entry =
-    plan.erEntrySource === 'cli'
-      ? plan.erEntry
-      : plan.erEntry.replace(/^\//, '');
+    boundary && plan.erEntrySource !== 'cli'
+      ? plan.erEntry.replace(/^\//, '')
+      : plan.erEntry;
   if (
     !entry ||
     entry.includes('\0') ||
@@ -53,10 +47,10 @@ async function resolveEntry(projectRoot: string, plan: BuildPlan) {
     throw invalidEntry();
   }
   const candidate = path.resolve(root, entry);
-  assertInside(root, candidate);
+  if (boundary && !within(boundary, candidate)) throw invalidEntry();
   try {
     const file = await realpath(candidate);
-    assertInside(root, file);
+    if (boundary && !within(boundary, file)) throw invalidEntry();
     if ((await stat(file)).isFile()) return file;
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
@@ -67,18 +61,30 @@ async function resolveEntry(projectRoot: string, plan: BuildPlan) {
   });
 }
 
+export interface RoutineFile {
+  name: string;
+  contents: Uint8Array;
+}
+
 // All configuration, including explicit false values, has already been resolved.
 export async function compileRoutine(
-  projectRoot: string,
-  plan: BuildPlan
-): Promise<Uint8Array> {
-  const entry = await resolveEntry(projectRoot, plan);
-  if (plan.skipFunctionBuild) return readFile(entry);
+  { projectRoot, requestMode }: Pick<PlanInput, 'projectRoot' | 'requestMode'>,
+  plan: BuildPlan,
+  sourceBoundary?: string
+): Promise<RoutineFile[]> {
+  const entry = await resolveEntry(
+    projectRoot,
+    plan,
+    requestMode ? (sourceBoundary ?? (await realpath(projectRoot))) : undefined
+  );
+  if (plan.skipFunctionBuild)
+    return [{ name: 'index.js', contents: await readFile(entry) }];
+  const outputDir = path.resolve(projectRoot, 'routine');
   try {
     const { outputFiles } = await build({
       absWorkingDir: projectRoot,
       entryPoints: [entry],
-      outfile: 'routine/index.js',
+      outfile: path.join(outputDir, 'index.js'),
       write: false,
       logLevel: 'silent',
       bundle: true,
@@ -86,12 +92,18 @@ export async function compileRoutine(
       format: 'esm',
       platform: 'browser',
       external: externals,
-      loader: { '.client.js': 'text' },
+      // Local SSR templates inline browser scripts. Cloud builds use JS modules.
+      loader: requestMode ? undefined : { '.client.js': 'text' },
       plugins: [lessLoader()]
     });
-    const routine = outputFiles.find((file) => file.path.endsWith('.js'));
-    if (!routine) throw new Error('No JavaScript output was generated.');
-    return routine.contents;
+    const files = outputFiles.map(({ path: filename, contents }) => {
+      if (!within(outputDir, filename)) throw invalidEntry();
+      const name = path.relative(outputDir, filename).split(path.sep).join('/');
+      return { name, contents };
+    });
+    if (!files.some((file) => file.name === 'index.js'))
+      throw new Error('No JavaScript output was generated.');
+    return files;
   } catch (cause) {
     const detail =
       cause instanceof Error

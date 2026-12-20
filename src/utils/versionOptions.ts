@@ -3,29 +3,26 @@ import type { VersionConfOptions } from '../libs/interface.js';
 import type { ProjectConfig } from './fileUtils/interface.js';
 
 function encodeRouteSegment(segment: string): string {
-  // Keep escaped and percent-encoded pattern characters literal across submissions.
-  return segment
-    .split(/(\\[\\*?!]|%(?:2a|3f|21|5c))/gi)
-    .map((part, index) => {
-      if (index % 2 === 1) {
-        return part.startsWith('%')
-          ? part.toUpperCase()
-          : '%' + part.charCodeAt(1).toString(16).toUpperCase();
-      }
-      let text = part;
-      try {
-        text = decodeURIComponent(part);
-      } catch {
-        // A stray percent sign is part of the original path.
-      }
-      return encodeURIComponent(text.normalize('NFC')).replace(/%3F/g, '?');
-    })
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // A malformed sequence leaves the whole segment as a literal.
+  }
+  // Match cloud builds: only a backslash makes a pattern character literal.
+  return decoded
+    .split(/(\\[\\*?!])/g)
+    .map((part, index) =>
+      index % 2 === 1
+        ? '%' + part.charCodeAt(1).toString(16).toUpperCase()
+        : encodeURIComponent(part).replace(/%3F/g, '?')
+    )
     .join('');
 }
 
 function normalizeRoute(route: string): string {
   return typeof route === 'string' && route.startsWith('/')
-    ? route.split('/').map(encodeRouteSegment).join('/')
+    ? route.normalize('NFC').split('/').map(encodeRouteSegment).join('/')
     : route;
 }
 

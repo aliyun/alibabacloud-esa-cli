@@ -182,6 +182,15 @@ export async function startCloudFixture({
         fail(`Fixture rejected ${action}`, 403);
         return;
       }
+      if (
+        action === 'CreateRoutine' &&
+        projectName &&
+        !projects.has(projectName)
+      ) {
+        projects.set(projectName, projectName + '.fixture.test');
+        send({ Status: 'OK' });
+        return;
+      }
       const domain = projectName && projects.get(projectName);
       if (!projectName || !domain) {
         fail('Fixture project does not exist', 404);

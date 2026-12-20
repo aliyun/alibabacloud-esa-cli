@@ -9,26 +9,17 @@ import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { assetLocation, invalidAssetPath, within } from './assetPaths.js';
 import type { BackendContext } from './backend.js';
 import { commandEnvironment } from './commands.js';
 import type { BuildInputFiles } from './inputFiles.js';
 import type { BuildTools } from './toolchain.js';
 import type { BuildPlan, PlanInput } from './types.js';
 
-function within(root: string, file: string) {
-  const relative = path.relative(root, file);
-  return (
-    !path.isAbsolute(relative) &&
-    relative !== '..' &&
-    !relative.startsWith('..' + path.sep)
-  );
-}
-
 // PCG rewrites package scripts and lockfiles. Give it a writable source tree,
 // with sibling workspace packages when the selected project belongs to one.
-function workspaceRoot(project: string, request: boolean) {
+function workspaceRoot(project: string) {
   for (let dir = project; ; dir = path.dirname(dir)) {
-    if (request && !within(realpathSync(process.cwd()), dir)) break;
     if (
       lstatSync(path.join(dir, 'pnpm-workspace.yaml'), {
         throwIfNoEntry: false
@@ -48,50 +39,179 @@ function workspaceRoot(project: string, request: boolean) {
   return project;
 }
 
+// Local builds can use a nested workspace in a Git checkout.
+function gitRoot(source: string) {
+  for (let dir = source; ; dir = path.dirname(dir)) {
+    const git = lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false });
+    // A worktree marker identifies its checkout, but its external metadata
+    // is not part of the source tree and must not be followed.
+    if (git)
+      return git.isDirectory() || git.isFile()
+        ? { root: dir, metadata: git.isDirectory() }
+        : undefined;
+    if (dir === path.dirname(dir)) return;
+  }
+}
+
+// Copy the state needed for HEAD, history, tags and the index. A clone's
+// config, reflogs and FETCH_HEAD can contain authenticated remote URLs.
+async function copyGitMetadata(
+  repo: string,
+  dest: string,
+  inputs: BuildInputFiles
+) {
+  const source = path.join(repo, '.git');
+  const entries = new Set([
+    'HEAD',
+    'index',
+    'objects',
+    'refs',
+    'packed-refs',
+    'shallow'
+  ]);
+  await cp(source, path.join(dest, '.git'), {
+    recursive: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter(file) {
+      if (file === source) return true;
+      const [name, child] = path.relative(source, file).split(path.sep);
+      if (!entries.has(name) || (name === 'objects' && child === 'info'))
+        return false;
+      const stat = lstatSync(file);
+      return (
+        (stat.isDirectory() || stat.isFile()) && !inputs.includes(file, stat)
+      );
+    }
+  });
+}
+
 async function copySource(
   input: PlanInput,
   plan: BuildPlan,
+  boundary: string,
   workDir: string,
   outDir: string,
   inputs: BuildInputFiles
 ) {
-  const source = workspaceRoot(input.projectRoot, !!input.requestMode);
-  const dest = path.join(workDir, 'source');
+  const source = workspaceRoot(input.projectRoot);
+  const repo = gitRoot(source);
+  const checkout = path.join(workDir, 'source');
+  const layout = within(boundary, source) ? boundary : source;
+  const map = (file: string) =>
+    path.join(checkout, path.relative(layout, file));
+  const { start } = assetLocation(
+    input.projectRoot,
+    boundary,
+    plan.assetsDirectory,
+    plan.assetsSource
+  );
+  // Preserve relative paths for generated and pre-existing shared assets.
+  // Copy only the selected workspace and assets, not unrelated sibling projects.
+  const selected = [source];
+  // Local CLI entries may live outside the workspace copied for PCG or EFC.
+  // Resolve those against the original checkout, never relative to a temp dir.
+  const entry = plan.erEntry && path.resolve(input.projectRoot, plan.erEntry);
+  let useOriginalEntry = !!entry && !within(source, entry);
+  let assetTree: string | undefined;
+  if (!within(source, start)) selected.push(start);
+  if (plan.assetsDirectory) {
+    try {
+      assetTree = realpathSync(start);
+      if (!within(boundary, assetTree)) throw invalidAssetPath();
+      if (assetTree !== start && !within(source, assetTree))
+        selected.push(assetTree);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ELOOP') throw invalidAssetPath();
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+  }
+  const copyRoot = selected.length === 1 ? source : layout;
   const exclude = new Set([workDir, outDir]);
   const cleanInstall =
     plan.install.required &&
     /^npm\s+ci(?:\s|$)/.test(plan.install.command.trim());
-  await cp(source, dest, {
-    recursive: true,
-    verbatimSymlinks: true,
-    mode: constants.COPYFILE_FICLONE,
-    filter(file) {
-      if (file === source) return true;
-      const name = path.basename(file);
-      if (
-        exclude.has(file) ||
-        ['.git', '.esa', '.pcg'].includes(name) ||
-        (cleanInstall && name === 'node_modules')
-      )
-        return false;
-      const stat = lstatSync(file);
-      if (inputs.includes(file, stat)) return false;
-      if (stat.isSymbolicLink()) {
-        const target = readlinkSync(file);
-        if (inputs.includes(path.resolve(path.dirname(file), target)))
-          return false;
+  // A link inside a shared assets directory may refer to another file in
+  // the same checkout. Copy its target too, keeping the link relative.
+  const linked = new Set<string>();
+  const copy = (tree: string) =>
+    cp(tree, map(tree), {
+      recursive: true,
+      verbatimSymlinks: true,
+      mode: constants.COPYFILE_FICLONE,
+      filter(file) {
+        if (file === copyRoot) return true;
         if (
-          path.isAbsolute(target) ||
-          !within(source, path.resolve(path.dirname(file), target))
+          tree === copyRoot &&
+          copyRoot !== source &&
+          !selected.some((dir) => within(dir, file) || within(file, dir))
         )
-          throw new Error(
-            `A build workspace link points outside the project: ${path.relative(source, file)}`
-          );
+          return false;
+        const name = path.basename(file);
+        if (
+          exclude.has(file) ||
+          ['.git', '.esa', '.pcg'].includes(name) ||
+          (cleanInstall && name === 'node_modules')
+        )
+          return false;
+        const stat = lstatSync(file);
+        if (inputs.includes(file, stat)) return false;
+        if (stat.isSymbolicLink()) {
+          const target = readlinkSync(file);
+          const resolved = path.resolve(path.dirname(file), target);
+          if (inputs.includes(resolved)) return false;
+          if (
+            entry &&
+            within(file, entry) &&
+            !(assetTree && within(assetTree, file)) &&
+            (path.isAbsolute(target) || !within(source, resolved))
+          ) {
+            useOriginalEntry = true;
+            return false;
+          }
+          if (path.isAbsolute(target) || !within(layout, resolved))
+            throw invalidAssetPath();
+          if (
+            (tree !== copyRoot || (assetTree && within(assetTree, file))) &&
+            !selected.some((dir) => within(dir, resolved)) &&
+            !within(outDir, resolved) &&
+            lstatSync(resolved, { throwIfNoEntry: false })
+          ) {
+            let physical: string;
+            try {
+              physical = realpathSync(resolved);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+                return false;
+              throw invalidAssetPath();
+            }
+            if (!within(boundary, physical) || within(physical, file))
+              throw invalidAssetPath();
+            if (within(outDir, physical) || inputs.includes(physical))
+              return false;
+            if (
+              path
+                .relative(boundary, physical)
+                .split(path.sep)
+                .some((part) => ['.git', '.esa', '.pcg'].includes(part))
+            )
+              return false;
+            linked.add(resolved);
+          }
+        }
+        return true;
       }
-      return true;
-    }
-  });
-  return path.join(dest, path.relative(source, input.projectRoot));
+    });
+  await copy(copyRoot);
+  for (const file of linked) await copy(file);
+  if (entry && (useOriginalEntry || path.isAbsolute(plan.erEntry)))
+    plan.erEntry = useOriginalEntry ? entry : map(entry);
+  if (repo?.metadata) await copyGitMetadata(repo.root, map(repo.root), inputs);
+  return {
+    root: map(input.projectRoot),
+    assetBoundary: map(boundary),
+    workspaceOutput: within(layout, outDir) ? map(outDir) : undefined
+  };
 }
 
 export async function createWorkspace(
@@ -110,27 +230,35 @@ export async function createWorkspace(
     rm(workDir, { recursive: true, force: true, maxRetries: 3 });
   try {
     const sourceRoot = input.projectRoot;
+    // The cloud runner already provides a per-job checkout. Only local CLI
+    // users need a copy for tools that rewrite sources and dependencies.
     const isolated =
-      (input.requestMode &&
-        (plan.install.required || plan.needsApplicationBuild)) ||
-      plan.tasks.includes('meta') ||
-      (allowed && (plan.requiresEfc || !!plan.language));
-    const root = isolated
-      ? await copySource(input, plan, workDir, outDir, inputs)
-      : sourceRoot;
-    if (isolated) {
-      for (const [key, source] of [
-        ['assetsDirectory', plan.assetsSource],
-        ['erEntry', plan.erEntrySource]
-      ] as const) {
-        const file = plan[key];
-        if (
-          source === 'cli' &&
-          path.isAbsolute(file) &&
-          within(sourceRoot, file)
-        )
-          plan[key] = path.join(root, path.relative(sourceRoot, file));
-      }
+      !input.requestMode &&
+      (plan.tasks.includes('meta') ||
+        (allowed && (plan.requiresEfc || !!plan.language)));
+    const boundary =
+      input.sourceOrigin === 'upload'
+        ? sourceRoot
+        : input.requestMode
+          ? realpathSync(process.cwd())
+          : (gitRoot(sourceRoot)?.root ?? sourceRoot);
+    const { root, assetBoundary, workspaceOutput } = isolated
+      ? await copySource(input, plan, boundary, workDir, outDir, inputs)
+      : {
+          root: sourceRoot,
+          assetBoundary: boundary,
+          workspaceOutput: undefined
+        };
+    if (
+      isolated &&
+      plan.assetsSource === 'cli' &&
+      path.isAbsolute(plan.assetsDirectory) &&
+      within(sourceRoot, plan.assetsDirectory)
+    ) {
+      plan.assetsDirectory = path.join(
+        root,
+        path.relative(sourceRoot, plan.assetsDirectory)
+      );
     }
     const fcDir = path.join(workDir, 'fc');
     await mkdir(fcDir);
@@ -149,7 +277,7 @@ export async function createWorkspace(
       env: commandEnvironment(root),
       contentKind: input.contentKind ?? 'source'
     };
-    return { ctx, cleanup };
+    return { ctx, cleanup, assetBoundary, workspaceOutput };
   } catch (error) {
     await cleanup();
     throw error;

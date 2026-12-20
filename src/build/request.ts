@@ -25,7 +25,7 @@ export interface BuildRequest {
   limits?: PlanInput['limits'];
 }
 
-type FieldType = 'string' | 'boolean' | 'limit' | 'framework';
+type FieldType = 'string' | 'boolean' | 'count' | 'bytes' | 'framework';
 const sections = {
   console: {
     framework: 'framework',
@@ -41,9 +41,9 @@ const sections = {
   environment: { nodeVersion: 'string', platform: 'string', arch: 'string' },
   capabilities: { efc: 'boolean' },
   limits: {
-    maxAssetFiles: 'limit',
-    maxSingleAssetBytes: 'limit',
-    maxZipBytes: 'limit'
+    maxAssetFiles: 'count',
+    maxSingleAssetBytes: 'bytes',
+    maxZipBytes: 'bytes'
   }
 } as const;
 
@@ -52,8 +52,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function validField(type: FieldType, value: unknown): boolean {
-  if (type === 'limit')
+  if (type === 'count')
     return Number.isSafeInteger(value) && Number(value) >= 0;
+  // The cloud API specifies MiB and GiB. A fractional quota can convert
+  // to a non-integer byte limit, which is compared directly to the file size.
+  if (type === 'bytes')
+    return (
+      typeof value === 'number' &&
+      value >= 0 &&
+      value <= Number.MAX_SAFE_INTEGER
+    );
   if (type === 'boolean') return typeof value === 'boolean';
   if (type === 'framework' && value === null) return true;
   return typeof value === 'string' && !value.includes('\0');

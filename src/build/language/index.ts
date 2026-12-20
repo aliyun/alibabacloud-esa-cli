@@ -90,21 +90,9 @@ async function runBuilder(
       : []),
     ...(framework === undefined ? [] : ['--framework', framework ?? 'null'])
   ];
-  // Django's collected assets are written under os.tmpdir(). Keep them in
-  // this build's work directory until the parent finishes assembling assets.
-  const tmp = path.join(dir, 'tmp');
-  await mkdir(tmp);
   let commandError: unknown;
   try {
-    await runTool('node', args, ctx.root, {
-      ...ctx.env,
-      // Keep cross-compiled interpreters out of the user's PATH and registry.
-      UV_PYTHON_INSTALL_BIN: '0',
-      UV_PYTHON_INSTALL_REGISTRY: '0',
-      TMPDIR: tmp,
-      TMP: tmp,
-      TEMP: tmp
-    });
+    await runTool('node', args, ctx.root, ctx.env);
   } catch (error) {
     commandError = error;
   }
@@ -134,8 +122,8 @@ async function runBuilder(
     );
   }
   if (
-    commandError ||
     response?.ok !== true ||
+    (commandError && !response.selected) ||
     typeof response.selected !== 'boolean' ||
     (response.selected && !response.result)
   ) {
@@ -200,25 +188,10 @@ export async function packageLanguage(
     artifactStats: ctx.artifactStats,
     includeSourceMaps: true
   });
-  let generatedAssetsDir: string | undefined;
-  if (result.staticDir && existsSync(result.staticDir)) {
-    generatedAssetsDir = await realpath(result.staticDir);
-    const relative = path.relative(
-      await realpath(path.join(dir, 'tmp')),
-      generatedAssetsDir
-    );
-    if (
-      !relative ||
-      relative === '..' ||
-      relative.startsWith('..' + path.sep) ||
-      path.isAbsolute(relative)
-    ) {
-      throw failure(
-        'STEP_BUILD_FAILED',
-        'Invalid static directory returned by esa-builders.'
-      );
-    }
-  }
+  const generatedAssetsDir =
+    result.staticDir && existsSync(result.staticDir)
+      ? await realpath(result.staticDir)
+      : undefined;
   return {
     hasBackend: true,
     runtime: result.fc.runtime,

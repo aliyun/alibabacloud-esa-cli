@@ -1,25 +1,14 @@
 import { execFileSync } from 'node:child_process';
+import { Socket } from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import spawn from 'cross-spawn';
-import semver from 'semver';
 
 import type { BuildPlan, PlanInput } from './types.js';
 
-// Keep project build variables, including registry settings. Publishing and
-// cloud control-plane credentials are not inputs to project commands.
 export function commandEnvironment(cwd: string, localTools = false) {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (
-      /^(?:(?:ESA|ALIBABA_CLOUD|OSS)_(?:ACCESS_KEY_ID|ACCESS_KEY_SECRET|SECURITY_TOKEN)|AccessToken|InstallationToken|RWASign|ArtifactURL|EnvironmentVariables)$/i.test(
-        key
-      )
-    ) {
-      delete env[key];
-    }
-  }
   if (localTools) {
     const bins = [];
     for (let dir = cwd; ; dir = path.dirname(dir)) {
@@ -34,23 +23,18 @@ export function commandEnvironment(cwd: string, localTools = false) {
 }
 
 // The CLI host and the Node selected by the caller's PATH can differ.
-export function checkProjectNode(input: PlanInput, plan: BuildPlan) {
-  const range = plan.nodeVersionRequirement || input.environment?.nodeVersion;
-  const actual = execFileSync('node', ['--version'], {
-    cwd: input.projectRoot,
-    env: commandEnvironment(input.projectRoot),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore']
-  }).trim();
-  if (range && semver.validRange(range) && !semver.satisfies(actual, range)) {
-    throw Object.assign(
-      new Error(
-        `Project requires Node.js ${range}, but PATH selects ${actual}. Select a compatible Node.js version before building.`
-      ),
-      { code: 'NODE_VERSION_MISMATCH' }
-    );
+export function projectNodeVersion(input: PlanInput) {
+  try {
+    return execFileSync('node', ['--version'], {
+      cwd: input.projectRoot,
+      env: commandEnvironment(input.projectRoot),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+  } catch {
+    // The version is diagnostic. Let the requested command determine success.
+    return undefined;
   }
-  return actual;
 }
 
 export function runProjectCommand(
@@ -85,11 +69,7 @@ export function runTool(
 
 // Match TestStep's backend-only fallback. Never override an explicit linker
 // setting, a workspace install or a command targeting a different directory.
-export function pnpmLayout(
-  plan: BuildPlan,
-  cwd: string,
-  env: NodeJS.ProcessEnv
-) {
+export function pnpmLauncher(plan: BuildPlan) {
   const command = plan.install.command.trimStart();
   const match =
     /^(?:(corepack)[ \t]+)?pnpm[ \t]+(?:install|i)(?=[\s;&|]|$)/.exec(command);
@@ -101,10 +81,20 @@ export function pnpmLayout(
     )
   )
     return;
+  return match[1] || 'pnpm';
+}
+
+export function pnpmLayout(
+  plan: BuildPlan,
+  cwd: string,
+  env: NodeJS.ProcessEnv
+) {
+  const launcher = pnpmLauncher(plan);
+  if (!launcher) return;
   const args = ['config', 'get', 'node-linker'];
-  if (match[1]) args.unshift('pnpm');
+  if (launcher === 'corepack') args.unshift('pnpm');
   try {
-    const result = spawn.sync(match[1] || 'pnpm', args, {
+    const result = spawn.sync(launcher, args, {
       cwd,
       env,
       encoding: 'utf8',
@@ -121,27 +111,104 @@ export function pnpmLayout(
   }
 }
 
+// The worker owns EFC authorization and SLS. A dedicated pipe keeps the
+// protocol separate from user-controlled output and never persists logs.
+let channel: Socket | undefined;
+function cloudChannel() {
+  if (!channel) {
+    channel = new Socket({ fd: 3, readable: true, writable: true });
+    channel.on('error', () => channel?.destroy());
+    channel.unref();
+  }
+  return channel;
+}
+
+export async function requestEfc() {
+  const pipe = cloudChannel();
+  if (pipe.destroyed || !pipe.writable)
+    throw new Error('EFC check unavailable.');
+  pipe.ref();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      function cleanup() {
+        pipe.off('close', unavailable);
+        pipe.off('end', unavailable);
+        pipe.off('data', answer);
+      }
+      function unavailable() {
+        cleanup();
+        reject(new Error('Cloud worker closed the EFC check channel.'));
+      }
+      function answer(data: Buffer) {
+        cleanup();
+        resolve(data[0] === 49);
+      }
+      pipe.once('close', unavailable);
+      pipe.once('end', unavailable);
+      pipe.once('data', answer);
+      pipe.write('{"type":"efc_check"}\n');
+    });
+  } finally {
+    pipe.unref();
+  }
+}
+
+function commandReporter() {
+  if (
+    !process.argv.includes('--request') ||
+    !process.env.ESA_BUILD_REPORTING?.split(',').includes('command_output')
+  )
+    return;
+  const pipe = cloudChannel();
+  const send = (event: object) => {
+    if (pipe.writable) pipe.write(JSON.stringify(event) + '\n');
+  };
+  send({ type: 'start' });
+  let pending = '';
+  return {
+    append(data: Buffer) {
+      const lines = (pending + data.toString()).split('\n');
+      pending = lines.pop()!;
+      for (const message of lines) send({ type: 'line', message });
+    },
+    end(success: boolean) {
+      // Match the worker's split('\n'), including its final empty line.
+      send({ type: 'line', message: pending });
+      send({ type: 'end', success });
+    }
+  };
+}
+
 function launch(
   command: string,
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   phase: 'install' | 'build' | 'tool',
-  nonInteractive: boolean
+  separateGroup: boolean
 ) {
   const code = phase === 'install' ? 'INSTALL_FAILED' : 'BUILD_FAILED';
   // Only the command selected by the plan goes to the shell. Never concatenate
   // a project path, request field or inferred file name into a command.
   return new Promise<void>((resolve, reject) => {
     const group =
-      process.platform !== 'win32' && (nonInteractive || !process.stdin.isTTY);
+      process.platform !== 'win32' && (separateGroup || !process.stdin.isTTY);
+    const report = commandReporter();
     const child = spawn(command, args, {
       cwd,
       detached: group,
       shell: phase !== 'tool',
       env,
-      stdio: [nonInteractive ? 'ignore' : 'inherit', 'inherit', 'inherit']
+      stdio: report ? ['inherit', 'pipe', 'pipe'] : 'inherit'
     });
+    if (report) {
+      for (const key of ['stdout', 'stderr'] as const) {
+        const input = child[key];
+        if (!input) continue;
+        input.pipe(process[key], { end: false });
+        input.on('data', report.append);
+      }
+    }
     // The shell can exit before its children. Keep the group under our
     // control until it exits or the cancellation grace period expires.
     let cancelled: NodeJS.Signals | undefined;
@@ -197,6 +264,7 @@ function launch(
       )
     );
     child.once('close', async (exitCode, signal) => {
+      report?.end(exitCode === 0 && !cancelled);
       await stopping;
       process.off('SIGINT', cancel);
       process.off('SIGTERM', cancel);

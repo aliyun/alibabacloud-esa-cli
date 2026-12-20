@@ -79,10 +79,12 @@ function getBackendEntry(root: string, manifest: Manifest) {
   }
 }
 
-function scanApi(root: string) {
+// The checker scans the entire api tree. Dependencies participate in
+// detection but are not independent inputs to TypeScript precompilation.
+export function scanApi(root: string, compilationInputs?: string[]) {
   let handlers = false;
   let language = false;
-  function visit(dir: string, languageAllowed: boolean) {
+  function visit(dir: string, languageAllowed: boolean, dependency = false) {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -95,17 +97,23 @@ function scanApi(root: string) {
       const eligible =
         languageAllowed && !name.startsWith('_') && name !== 'node_modules';
       if (item.isDirectory()) {
-        visit(path.join(dir, name), eligible);
+        visit(
+          path.join(dir, name),
+          eligible,
+          dependency || name === 'node_modules'
+        );
       } else if (item.isFile()) {
         if (
           /\.[mc]?[jt]s$/.test(name) &&
           !/\.(?:test|spec)\.[mc]?[jt]s$|\.d\.[mc]?ts$/.test(name)
-        )
+        ) {
           handlers = true;
+          if (!dependency) compilationInputs?.push(path.join(dir, name));
+        }
         if (eligible && /\.(?:py|go)$/.test(name) && !name.endsWith('_test.go'))
           language = true;
       }
-      if (handlers && language) return;
+      if (handlers && language && !compilationInputs) return;
     }
   }
   visit(path.join(root, 'api'), true);

@@ -257,13 +257,13 @@ export async function writeNodeRuntime(
   ctx: BackendContext,
   frameworks: string[],
   entry: string | undefined,
-  handlers: string[]
+  handlers?: string[]
 ) {
   const outDir = await fs.promises.mkdtemp(
     path.join(ctx.workDir, 'node-runtime-')
   );
   try {
-    const result = handlers.length
+    const result = handlers
       ? await traceHandlers(ctx.root, outDir, handlers, ctx.log)
       : await traceBackend(ctx.root, outDir, frameworks, ctx.log, entry);
     for (const warning of result.warnings.slice(0, 5))
@@ -274,7 +274,7 @@ export async function writeNodeRuntime(
       warnings: ctx.warnings
     });
     ctx.log(
-      handlers.length
+      handlers
         ? 'FC handlers zip created: fc/code.zip'
         : 'Backend zip created: fc/code.zip'
     );

@@ -7,6 +7,7 @@ import t from '../i18n/index.js';
 import logger from '../libs/logger.js';
 import { promptParameter } from '../utils/prompt.js';
 
+import { efcCheckPhase, resolveEfcCommands } from './backend.js';
 import { BuildInputFiles } from './inputFiles.js';
 import { createPlanInput, readBuildRequest } from './request.js';
 import { resolveBuildPlan } from './resolve.js';
@@ -136,7 +137,11 @@ export async function printBuildPlan({
   const input = createPlanInput(request, root, cliOptions);
   const { tools } = readToolchain(toolchainPath);
   const plan = await resolveProjectPlan(input);
-  const allowed = !input.requestMode || input.capabilities?.efc === true;
+  const efcCheck =
+    input.requestMode && input.capabilities?.efc === undefined
+      ? efcCheckPhase(plan)
+      : undefined;
+  const allowed = !input.requestMode || resolveEfcCommands(input, plan);
   const projectDir =
     path.relative(process.cwd(), input.projectRoot).split(path.sep).join('/') ||
     '.';
@@ -148,6 +153,7 @@ export async function printBuildPlan({
     sourceOrigin: input.sourceOrigin,
     contentKind: input.contentKind,
     ...plan,
+    efcCheck,
     tools: {
       ...(allowed && plan.language && { builder: tools.builder }),
       ...(allowed &&
@@ -155,7 +161,7 @@ export async function printBuildPlan({
         plan.renderMode === 'server' &&
         plan.requiresEfc &&
         plan.needsApplicationBuild &&
-        (plan.legacyEfcFallback?.build.command || plan.build.command) && {
+        plan.build.command && {
           pcg: tools.pcg
         })
     },

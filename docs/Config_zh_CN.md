@@ -31,12 +31,16 @@
   - 请先安装本地构建需要的依赖。`esa-cli commit` 不执行项目的安装命令或构建命令。
 - **entry**: `string`
   - 动态函数入口文件路径，例如 `./src/index.ts`。可选字段，仅在需要动态函数时配置。
+  - 在 Git 云构建中，入口相对于控制台选择的项目根目录解析，可以指向同一仓库的其他目录。文件上传项目的入口必须位于解压目录内。软链接的实际目标也须满足对应限制。
+  - 本地 `commit` 从当前工作目录解析相对入口，`build` 和 `deploy` 从项目根目录解析。显式指定 `--root` 时以该目录为准。本地也可以指定绝对路径。
 - **edgeFunctionFirst**（可选，`boolean` 或 `string[]`）
-  - 设为 `true` 时，所有请求优先进入边缘函数。也可传入路径或 glob 模式数组，例如 `["/", "/index.html", "/api/*"]`。路径段内的 `*` 是通配符，`/files/%2A` 匹配字面星号。省略此项或设为 `false` 时，沿用默认路由。
+  - 设为 `true` 时，所有请求优先进入边缘函数。也可传入路径或 glob 模式数组，例如 `["/", "/index.html", "/api/*"]`。省略此项或设为 `false` 时，沿用默认路由。
+  - 本地和云构建都先解码每个路径段，再识别通配符。`"/files/*"` 和 `"/files/%2A"` 都会按通配符匹配。要匹配字面星号，请用反斜杠转义，在 `esa.jsonc` 中写成 `"/files/\\*"`。如果原来用 `%2A` 匹配字面星号，请在部署前更新配置。
 - **assets?**: `object`
   - 静态资源托管配置，可选字段，包含以下子字段：
     - **directory**: `string`
-      - 构建输出目录，例如 `./public`、 `./dist` 或 `./build`。指定静态资源托管的目录。
+      - 静态资源目录相对于项目目录解析，例如 `./dist`。子项目可以用 `../shared` 引用同一 Git 仓库内的共享目录。上传项目的路径和软链接必须留在解压目录内。
+      - 省略或填写空字符串时，继续查找控制台配置或默认目录。仅含空白字符的路径会报错。空子目录不算可部署文件。
     - **htmlHandling**（可选，`string`）
       - 控制 HTML 路径的重写和重定向。支持 `autoTrailingSlash`（默认）、`forceTrailingSlash`、`dropTrailingSlash` 和 `none`。设为 `none` 时，静态资源按请求路径精确匹配。[HTML 处理](https://help.aliyun.com/zh/edge-security-acceleration/esa/user-guide/html-processing)
     - **notFoundStrategy**: `string`

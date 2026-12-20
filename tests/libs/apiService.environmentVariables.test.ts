@@ -164,7 +164,7 @@ describe('ApiService routine environment variables', () => {
       {
         NotFoundStrategy: 'SinglePageApplication',
         HtmlHandling: 'auto',
-        EdgeFunctionFirst: ['/caf%C3%A9/*', '/literal/%2A', '/x/%2A']
+        EdgeFunctionFirst: ['/caf%C3%A9/*', '/literal/%2A', '/x/*']
       }
     ],
     [{ edgeFunctionFirst: true }, { isAllRoutine: true }],

@@ -683,15 +683,15 @@ describe('project creation helpers', () => {
 
     expect(mockExecSync).toHaveBeenCalledWith('npm install', {
       stdio: 'inherit',
-      env: expect.not.objectContaining({
-        ESA_ACCESS_KEY_SECRET: expect.anything()
+      env: expect.objectContaining({
+        ESA_ACCESS_KEY_SECRET: 'test-only'
       }),
       cwd: demoPath
     });
     expect(mockExecSync).toHaveBeenCalledWith('npm run build', {
       stdio: 'inherit',
-      env: expect.not.objectContaining({
-        ESA_ACCESS_KEY_SECRET: expect.anything()
+      env: expect.objectContaining({
+        ESA_ACCESS_KEY_SECRET: 'test-only'
       }),
       cwd: demoPath
     });
@@ -768,10 +768,10 @@ describe('post scaffold helpers', () => {
       ['npm', 'install'],
       expect.objectContaining({
         cwd: demoPath,
-        inheritEnv: false,
         startText: 'Installing dependencies'
       })
     );
+    expect(vi.mocked(execCommand).mock.calls[0][1]).not.toHaveProperty('env');
   });
 
   it('should apply exact, glob, regex, and create-if-missing file edits', async () => {

@@ -1,0 +1,104 @@
+name: Release sp
+run-name: sp ${{ github.event_name }} / ${{ github.sha }}
+on:
+  push:
+    branches: [sp]
+  pull_request:
+    branches: [sp]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the current sp commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+cache-mode: none
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('check-sp-{0}', github.event.number) || 'npm-release-sp' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  package:
+    if: >-
+      github.repository == 'aliyun/alibabacloud-esa-cli' &&
+      (github.event_name == 'pull_request' ||
+       github.ref == 'refs/heads/sp')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - name: Reject a dispatch for a different commit
+        if: github.event_name == 'workflow_dispatch' && inputs.commit != github.sha
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - run: node --test scripts/sp/*.test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run tests/commands/build.toolchain.test.ts
+      - id: pack
+        run: |
+          mkdir -p release-artifacts
+          node scripts/sp/package.mjs pack
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: esa-cli-sp-${{ github.run_id }}
+          path: release-artifacts/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  publish:
+    needs: package
+    if: >-
+      github.repository == 'aliyun/alibabacloud-esa-cli' &&
+      github.ref == 'refs/heads/sp' &&
+      ((github.event_name == 'push' && !github.event.created && !github.event.forced && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && inputs.commit == github.sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: npm-release
+      deployment: false
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/sp
+            src/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - run: npm install --global npm@11.6.2 --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: esa-cli-sp-${{ github.run_id }}
+          path: release-artifacts
+      - name: Require an integrated pull request on push
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" |
+            jq -es --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              any(.[][]; .merged_at and .merge_commit_sha == $sha and
+                 .base.ref == "sp" and .base.repo.full_name == $repo)'
+      - name: Verify the tested archive and publish only to sp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.after || inputs.commit }}
+          ARCHIVE_INTEGRITY: ${{ needs.package.outputs.integrity }}
+        run: node scripts/sp/package.mjs publish

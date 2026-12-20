@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -21,6 +21,7 @@ export function checkPackage(path, version, tools, commit) {
     pkg.name !== 'esa-cli' ||
     !/^[a-f0-9]{40}$/.test(commit) ||
     pkg.esaBuildCommit !== commit ||
+    pkg.tag !== undefined ||
     pkg.publishConfig !== undefined ||
     !isDeepStrictEqual(member('dist/build/tools.json'), tools)
   )
@@ -54,26 +55,197 @@ export function checkExisting(data, version, integrity, commit) {
     return false;
   }
   if (
-    data.versions[version].dist.integrity !== integrity ||
+    data.versions[version].version !== version ||
+    data.versions[version].dist?.integrity !== integrity ||
     data.versions[version].esaBuildCommit !== commit
   )
     throw new Error('An immutable npm version already has different content');
   return true;
 }
 
-async function metadata() {
-  const response = await fetch(registry + '/esa-cli', {
-    redirect: 'error',
-    cache: 'no-store'
-  });
-  if (!response.ok) throw new Error('Cannot read public esa-cli package');
-  return response.json();
+const verificationMs = 5 * 60_000;
+const readTimeoutMs = 10_000;
+const submitAttempts = 3;
+const connectionFailures = new Set(['EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED']);
+const rejected = new Set([
+  'ENEEDAUTH',
+  'E401',
+  'E403',
+  'EOTP',
+  'E400',
+  'EACCES',
+  'ENOENT'
+]);
+
+// A stale CDN response can hide an earlier release of the same commit.
+// A failed read must never be interpreted as permission to publish.
+async function metadata(request, timeout) {
+  let response;
+  try {
+    response = await request(registry + '/esa-cli?check=' + Date.now(), {
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeout)
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok) {
+    if ([404, 408, 429].includes(response.status) || response.status >= 500)
+      return null;
+    throw new Error(
+      'Cannot read public esa-cli package: HTTP ' + response.status
+    );
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    return null;
+  }
+  if (
+    data?.name !== 'esa-cli' ||
+    typeof data['dist-tags']?.latest !== 'string' ||
+    !data.versions ||
+    !Object.hasOwn(data.versions, data['dist-tags']?.latest)
+  )
+    throw new Error('Invalid public esa-cli metadata');
+  return data;
+}
+
+export async function verifyRelease(
+  { version, integrity, commit },
+  { request = fetch, wait = sleep, now = Date.now } = {}
+) {
+  const deadline = now() + verificationMs;
+  for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    const data = await metadata(request, Math.min(readTimeoutMs, remaining));
+    if (
+      data &&
+      checkExisting(data, version, integrity, commit) &&
+      data['dist-tags'].sp === version
+    )
+      return;
+    const delay = Math.min(5000, deadline - now());
+    if (delay > 0) await wait(delay);
+  }
+  throw new Error(
+    'Cannot verify esa-cli@' +
+      version +
+      ' on sp after 5 minutes. Retry the read-only verify job.'
+  );
+}
+
+function currentTip() {
+  return execFileSync(
+    'gh',
+    [
+      'api',
+      'repos/aliyun/alibabacloud-esa-cli/git/ref/heads/sp',
+      '--jq',
+      '.object.sha'
+    ],
+    { encoding: 'utf8', timeout: 15_000 }
+  ).trim();
+}
+
+export async function submitRelease(
+  env,
+  args,
+  integrity,
+  {
+    request = fetch,
+    wait = sleep,
+    tip = currentTip,
+    runNpm = spawnSync,
+    log = console.warn
+  } = {}
+) {
+  const version = spVersion(env.GITHUB_RUN_ID);
+  for (let attempt = 1; attempt <= submitAttempts; attempt++) {
+    if (attempt > 1) {
+      log(
+        `Retry ${attempt}/${submitAttempts}: rechecking npm and the sp branch.`
+      );
+      await wait(1000 * (attempt - 1));
+    }
+    const data = await metadata(request, readTimeoutMs);
+    if (!data) continue;
+    let head;
+    try {
+      head = tip();
+    } catch (err) {
+      if (attempt === submitAttempts) throw err;
+      continue;
+    }
+    if (!canPublish(env, head))
+      throw new Error('Refusing a stale or untrusted sp release');
+    if (
+      checkExisting(data, version, integrity, env.GITHUB_SHA) ||
+      data['dist-tags'].sp === version
+    )
+      return;
+
+    // A previous run may already have published this commit. Wait for its
+    // manifest instead of treating a partial view as absence.
+    const tagged = data['dist-tags'].sp;
+    if (tagged !== undefined && !Object.hasOwn(data.versions, tagged)) continue;
+
+    // Disable npm's own PUT retries. Only retry failures before a connection
+    // was established, and repeat both safety checks before each attempt.
+    const result = runNpm(
+      'npm',
+      [...args, '--provenance', '--fetch-retries=0'],
+      {
+        stdio: ['ignore', 'inherit', 'pipe'],
+        encoding: 'utf8',
+        timeout: 120_000
+      }
+    );
+    if (result.stderr) log(result.stderr.trimEnd());
+    if (result.status === 0) return;
+    const code =
+      result.error?.code ?? result.stderr?.match(/^npm error code (\w+)/m)?.[1];
+    if (connectionFailures.has(code) || result.error?.code === 'EAGAIN') {
+      if (attempt < submitAttempts) continue;
+      throw new Error('npm publish failed: ' + code);
+    }
+    if (rejected.has(code)) throw new Error('npm publish failed: ' + code);
+    // A non-zero exit can follow an accepted PUT. Only the read-only job
+    // can confirm success by matching the manifest, digest and tag.
+    log(
+      'Upload outcome unknown. Verify the existing version without resubmitting.'
+    );
+    return;
+  }
+  throw new Error(
+    `Cannot read public esa-cli metadata after ${submitAttempts} attempts`
+  );
 }
 
 const npm = (args) => execFileSync('npm', args, { stdio: 'inherit' });
 async function run(mode) {
   const env = process.env;
   const version = spVersion(env.GITHUB_RUN_ID);
+  if (mode === 'verify') {
+    const { ARCHIVE_INTEGRITY: integrity, GITHUB_SHA: commit } = env;
+    if (!integrity || !commit)
+      throw new Error('Missing sp verification inputs');
+    await verifyRelease({ version, integrity, commit });
+    appendFileSync(
+      env.GITHUB_STEP_SUMMARY,
+      'Published esa-cli@' +
+        version +
+        ' from ' +
+        commit +
+        ' with integrity ' +
+        integrity +
+        '\n'
+    );
+    return;
+  }
   const name = 'esa-cli-' + version + '.tgz';
   const archive = resolve('release-artifacts', name);
   const tools = JSON.parse(readFileSync(lockPath, 'utf8'));
@@ -132,45 +304,7 @@ async function run(mode) {
     )
   )
     throw new Error('Unverified npm artifact');
-  const data = await metadata();
-  const tip = execFileSync(
-    'gh',
-    [
-      'api',
-      'repos/aliyun/alibabacloud-esa-cli/git/ref/heads/sp',
-      '--jq',
-      '.object.sha'
-    ],
-    { encoding: 'utf8' }
-  ).trim();
-  if (!canPublish(env, tip))
-    throw new Error('Refusing a stale or untrusted sp release');
-  if (!checkExisting(data, version, integrity, env.GITHUB_SHA)) {
-    npm([...args, '--provenance']);
-  }
-  for (let i = 0; i < 12; i++) {
-    const published = await metadata();
-    if (
-      published['dist-tags'].sp === version &&
-      checkExisting(published, version, integrity, env.GITHUB_SHA)
-    ) {
-      appendFileSync(
-        env.GITHUB_STEP_SUMMARY,
-        'Published esa-cli@' +
-          version +
-          ' from ' +
-          env.GITHUB_SHA +
-          ' with integrity ' +
-          integrity +
-          '\n'
-      );
-      return;
-    }
-    await sleep(5000);
-  }
-  throw new Error(
-    'Cannot verify the sp tag and integrity. Re-run this job with the same artifact.'
-  );
+  await submitRelease(env, args, integrity);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

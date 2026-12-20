@@ -96,9 +96,29 @@ jobs:
             jq -es --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
               any(.[][]; .merged_at and .merge_commit_sha == $sha and
                  .base.ref == "sp" and .base.repo.full_name == $repo)'
-      - name: Verify the tested archive and publish only to sp
+      - name: Submit the tested archive only to sp
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_SHA: ${{ github.event.after || inputs.commit }}
           ARCHIVE_INTEGRITY: ${{ needs.package.outputs.integrity }}
         run: node scripts/sp/package.mjs publish
+
+  # A registry delay must never cause a failed-job retry to submit again.
+  verify:
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/sp
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Verify the public sp tag, source commit and archive integrity
+        env:
+          ARCHIVE_INTEGRITY: ${{ needs.package.outputs.integrity }}
+        run: node scripts/sp/package.mjs verify

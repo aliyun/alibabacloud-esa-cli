@@ -17,6 +17,8 @@ import {
   spVersion,
   checkPackage,
   checkExisting,
+  submitRelease,
+  verifyRelease,
   canPublish
 } from './package.mjs';
 
@@ -154,6 +156,217 @@ test('reruns use the same immutable version and reject different bytes', () => {
   assert.throws(() => checkExisting(data, sp, 'other', sha));
 });
 
+const release = { version: sp, integrity: digest('archive'), commit: sha };
+const env = {
+  GITHUB_REPOSITORY: repo,
+  GITHUB_RUN_ID: '123',
+  GITHUB_REF: 'refs/heads/sp',
+  GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_SHA: sha,
+  EXPECTED_SHA: sha
+};
+
+function registryState({ visible = true, tag = sp, commit = sha } = {}) {
+  const versions = { '1.0.14': { version: '1.0.14' } };
+  if (visible)
+    versions[sp] = {
+      version: sp,
+      esaBuildCommit: commit,
+      dist: { integrity: release.integrity }
+    };
+  return {
+    name: 'esa-cli',
+    versions,
+    'dist-tags': { latest: '1.0.14', sp: tag }
+  };
+}
+const absent = registryState({ visible: false, tag: '1.0.14' });
+
+function fixture(read, outcomes = []) {
+  let elapsed = 0;
+  let calls = 0;
+  const uploads = [];
+  const io = {
+    log: () => {},
+    now: () => elapsed,
+    wait: async (ms) => {
+      elapsed += ms;
+    },
+    tip: () => sha,
+    request: async () => {
+      const state = read(calls++, elapsed);
+      return state instanceof Response ? state : Response.json(state);
+    },
+    runNpm: (command, args) => {
+      uploads.push([command, ...args]);
+      return outcomes.shift() ?? { status: 0 };
+    }
+  };
+  return {
+    io,
+    uploads,
+    submit: () =>
+      submitRelease(
+        env,
+        ['publish', 'archive.tgz', '--tag', 'sp'],
+        release.integrity,
+        io
+      ),
+    verify: () => verifyRelease(release, io)
+  };
+}
+
+test('wait for npm processing and a delayed sp tag without another upload', async () => {
+  const f = fixture((_, ms) => {
+    if (ms < 127000) return absent;
+    return registryState({ tag: ms < 295000 ? 'older' : sp });
+  });
+  await f.submit();
+  await f.verify();
+  assert.equal(f.io.now(), 295000);
+  assert.deepEqual(f.uploads, [
+    [
+      'npm',
+      'publish',
+      'archive.tgz',
+      '--tag',
+      'sp',
+      '--provenance',
+      '--fetch-retries=0'
+    ]
+  ]);
+});
+
+test('stop verification after five minutes and retry verification alone', async () => {
+  const f = fixture((_, ms) => (ms < 300000 ? absent : registryState()));
+  await assert.rejects(f.verify(), /5 minutes/);
+  assert.equal(f.io.now(), 300000);
+  await f.verify();
+  assert.equal(f.uploads.length, 0);
+});
+
+test('retry transient registry failures before and after submission', async () => {
+  const f = fixture((n) => {
+    if (n === 0) throw new Error('network reset');
+    if (n === 1) return new Response('', { status: 503 });
+    if (n === 2) return absent;
+    if (n === 3) return new Response('', { status: 429 });
+    if (n === 4) return new Response('{');
+    return registryState();
+  });
+  await f.submit();
+  await f.verify();
+  assert.equal(f.uploads.length, 1);
+  assert.equal(f.io.now(), 13000);
+});
+
+test('recover from a failed GitHub read before invoking npm', async () => {
+  const f = fixture(() => absent);
+  f.io.tip = () => {
+    if (!f.io.now()) throw new Error('GitHub unavailable');
+    return sha;
+  };
+  await f.submit();
+  assert.equal(f.io.now(), 1000);
+  assert.equal(f.uploads.length, 1);
+});
+
+test('never submit on a broken registry response or an exhausted read budget', async () => {
+  for (const data of [
+    {},
+    new Response('', { status: 403 }),
+    new Response('', { status: 503 })
+  ]) {
+    const f = fixture(() => data);
+    await assert.rejects(f.submit(), /metadata|403/);
+    assert.equal(f.uploads.length, 0);
+  }
+});
+
+test('skip a rerun if either the matching package or the tag is already visible', async () => {
+  for (const data of [
+    registryState(),
+    registryState({ tag: 'older' }),
+    registryState({ visible: false })
+  ]) {
+    const f = fixture(() => data);
+    await f.submit();
+    assert.equal(f.uploads.length, 0);
+  }
+});
+
+test('wait for the earlier sp manifest before deciding whether this commit was published', async () => {
+  const earlier = spVersion('122');
+  const f = fixture((n) => {
+    const data = registryState({ visible: false, tag: earlier });
+    if (n > 0)
+      data.versions[earlier] = { version: earlier, esaBuildCommit: sha };
+    return data;
+  });
+  await assert.rejects(f.submit(), /existing release/);
+  assert.equal(f.io.now(), 1000);
+  assert.equal(f.uploads.length, 0);
+});
+
+test('reject mismatched provenance even if the tag is delayed', async () => {
+  const f = fixture(() => registryState({ tag: 'older', commit: head }));
+  await assert.rejects(f.submit(), /different content/);
+  await assert.rejects(f.verify(), /different content/);
+  assert.equal(f.uploads.length, 0);
+  assert.equal(f.io.now(), 0);
+});
+
+test('retry a connection refusal only after fresh registry and branch checks', async () => {
+  const refused = { status: 1, stderr: 'npm error code ECONNREFUSED\n' };
+  const f = fixture(() => absent, [refused]);
+  await f.submit();
+  assert.equal(f.uploads.length, 2);
+  assert.deepEqual(f.uploads[0], f.uploads[1]);
+  const visible = fixture(
+    (n) => (n === 0 ? absent : registryState()),
+    [refused]
+  );
+  await visible.submit();
+  assert.equal(visible.uploads.length, 1);
+  const moved = fixture(() => absent, [refused]);
+  moved.io.tip = () => (moved.io.now() ? head : sha);
+  await assert.rejects(moved.submit(), /stale/);
+  assert.equal(moved.uploads.length, 1);
+  const down = fixture(() => absent, Array(3).fill(refused));
+  await assert.rejects(down.submit(), /ECONNREFUSED/);
+  assert.equal(down.uploads.length, 3);
+});
+
+test('never blindly retry a lost response, timeout or version conflict', async () => {
+  for (const code of [
+    'ECONNRESET',
+    'ETIMEDOUT',
+    'ERESPONSETIMEOUT',
+    'ETRANSFERTIMEOUT',
+    'E408',
+    'E503',
+    'EPUBLISHCONFLICT'
+  ]) {
+    const f = fixture(
+      (n) => (n < 2 ? absent : registryState()),
+      [{ status: 1, error: { code } }]
+    );
+    await f.submit();
+    await f.verify();
+    assert.equal(f.uploads.length, 1);
+  }
+});
+
+test('fail fast on a rejected publisher', async () => {
+  const f = fixture(
+    () => absent,
+    [{ status: 1, stderr: 'npm error code ENEEDAUTH\n' }]
+  );
+  await assert.rejects(f.submit(), /ENEEDAUTH/);
+  assert.equal(f.uploads.length, 1);
+  assert.equal(f.io.now(), 0);
+});
+
 test('inspect actual tarball version, publish settings and embedded tools', (t) => {
   const work = mkdtempSync(join(tmpdir(), 'esa-sp-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
@@ -185,6 +398,8 @@ test('inspect actual tarball version, publish settings and embedded tools', (t) 
     { esaBuildCommit: head },
     { version: '1.0.0' },
     { version: '1.0.1-beta.1' },
+    { tag: 'latest' },
+    { tag: 'beta' },
     { publishConfig: { tag: 'latest' } }
   ]) {
     pack(extra);

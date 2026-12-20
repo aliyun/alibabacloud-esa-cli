@@ -3,9 +3,9 @@
   "tools": {
     "pcg": {
       "package": "esa-pcg-cli",
-      "version": "0.2.1-beta.10",
+      "version": "0.2.1-beta.11",
       "registry": "https://registry.npmjs.org",
-      "integrity": "sha512-ldugfb88HDU84pZhggRraGa01vx7px4d2KzeJ0ZmJ3396O3bAG5FpkGdtRvNZn8ZQxIZ5GZNGup/FdGOpbsy0A=="
+      "integrity": "sha512-GumutEIBOPXrhmb1eG+ZtJLpWWRp/yoM4T9yX2NbkltqhCRiBt2f0B+GPlqMyCoZq0P3ehFN4YKBa8VEWwy9Bg=="
     },
     "builder": {
       "package": "esa-builders",

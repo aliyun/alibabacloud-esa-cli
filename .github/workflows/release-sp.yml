@@ -1,5 +1,5 @@
 name: Release sp preview
-run-name: sp ${{ github.event_name }} · ${{ github.sha }}
+run-name: sp ${{ github.event_name }} / ${{ github.sha }}
 on:
   push:
     branches: [test/cli-sp-1220]
@@ -25,13 +25,15 @@ jobs:
     if: >-
       github.repository == 'aliyun/alibabacloud-esa-cli' &&
       (github.event_name == 'pull_request' ||
-       (github.ref == 'refs/heads/test/cli-sp-1220' &&
-        (github.event_name == 'push' || inputs.commit == github.sha)))
+       github.ref == 'refs/heads/test/cli-sp-1220')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       integrity: ${{ steps.pack.outputs.integrity }}
     steps:
+      - name: Reject a dispatch for a different commit
+        if: github.event_name == 'workflow_dispatch' && inputs.commit != github.sha
+        run: exit 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

@@ -140,10 +140,18 @@ test('reruns use the same immutable version and reject different bytes', () => {
   assert.notEqual(spVersion('124'), sp);
   for (const id of ['01', 'beta', '-1', '1.0'])
     assert.throws(() => spVersion(id));
-  const data = { versions: { [sp]: { dist: { integrity: 'one' } } } };
-  assert.ok(checkExisting(data, sp, 'one'));
-  assert.ok(!checkExisting(data, spVersion('124'), 'other'));
-  assert.throws(() => checkExisting(data, sp, 'other'));
+  const data = {
+    versions: {
+      [sp]: { version: sp, esaBuildCommit: sha, dist: { integrity: 'one' } }
+    }
+  };
+  assert.ok(checkExisting(data, sp, 'one', sha));
+  assert.throws(
+    () => checkExisting(data, spVersion('124'), 'other', sha),
+    /existing release/
+  );
+  assert.ok(!checkExisting(data, spVersion('124'), 'other', head));
+  assert.throws(() => checkExisting(data, sp, 'other', sha));
 });
 
 test('inspect actual tarball version, publish settings and embedded tools', (t) => {
@@ -154,7 +162,12 @@ test('inspect actual tarball version, publish settings and embedded tools', (t) 
   function pack(extra = {}) {
     writeFileSync(
       join(work, 'package/package.json'),
-      JSON.stringify({ name: 'esa-cli', version: sp, ...extra })
+      JSON.stringify({
+        name: 'esa-cli',
+        version: sp,
+        esaBuildCommit: sha,
+        ...extra
+      })
     );
     writeFileSync(
       join(work, 'package/dist/build/tools.json'),
@@ -163,15 +176,18 @@ test('inspect actual tarball version, publish settings and embedded tools', (t) 
     execFileSync('tar', ['-czf', file, '-C', work, 'package']);
   }
   pack();
-  assert.match(checkPackage(file, sp, base), /^sha512-/);
-  assert.throws(() => checkPackage(file, sp, { ...base, schemaVersion: 2 }));
+  assert.match(checkPackage(file, sp, base, sha), /^sha512-/);
+  assert.throws(() =>
+    checkPackage(file, sp, { ...base, schemaVersion: 2 }, sha)
+  );
   for (const extra of [
     { name: 'other' },
+    { esaBuildCommit: head },
     { version: '1.0.0' },
     { version: '1.0.1-beta.1' },
     { publishConfig: { tag: 'latest' } }
   ]) {
     pack(extra);
-    assert.throws(() => checkPackage(file, sp, base));
+    assert.throws(() => checkPackage(file, sp, base, sha));
   }
 });

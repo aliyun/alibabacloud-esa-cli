@@ -9,9 +9,9 @@
     },
     "builder": {
       "package": "esa-builders",
-      "version": "0.0.1-beta.5",
+      "version": "0.0.1-beta.4",
       "registry": "https://registry.npmjs.org",
-      "integrity": "sha512-W72zGUsPKw1eLJaxjzZxD4FYPdkVS3zyfwBjLlLYl9XEra7PCH07k63Xvl6c5qtMApccpzpj++i7pYscHaki1w=="
+      "integrity": "sha512-UQEZV/UYSy14lR4ZG3KoJbcmsd+C6a0Nhnfx2UP8pzch4anrtRggvFBy1UJvVa1NXw1DYLGXR45fDp1bOjGaMg=="
     }
   }
 }

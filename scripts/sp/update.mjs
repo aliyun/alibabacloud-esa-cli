@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -33,10 +34,7 @@ const output = (key, value) =>
 async function readLock(commit) {
   if (!sha.test(commit)) throw new Error('Invalid commit');
   const blob = await github('contents/' + lockPath + '?ref=' + commit);
-  return {
-    sha: blob.sha,
-    doc: JSON.parse(Buffer.from(blob.content, 'base64'))
-  };
+  return JSON.parse(Buffer.from(blob.content, 'base64'));
 }
 
 export function verifyPull(pull, commit, { base, head, branch }) {
@@ -76,17 +74,23 @@ async function prepare() {
   if (comparison.merge_base_commit.sha !== requested)
     throw new Error('Base is not part of the integration history');
   const current = await readLock(base);
-  const desired = await selectTools(
-    (await readLock(requested)).doc,
-    current.doc,
-    {
-      pcg: process.env.PCG,
-      builder: process.env.BUILDER
-    }
-  );
+  const desired = await selectTools(await readLock(requested), current, {
+    pcg: process.env.PCG,
+    builder: process.env.BUILDER
+  });
   await verifyTools(desired);
-  if (isDeepStrictEqual(current.doc, desired)) {
-    console.log('Already integrated. No empty PR or new package.');
+  if (isDeepStrictEqual(current, desired)) {
+    console.log('Already integrated at ' + base + '. No empty PR.');
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      'No changes. Verify the [release for this commit](https://github.com/' +
+        repo +
+        '/actions/workflows/release-sp.yml?query=branch%3A' +
+        target +
+        '). If the release failed, rerun its failed job. If dispatch failed, dispatch release-sp.yml explicitly for ' +
+        base +
+        '.\n'
+    );
     return;
   }
   const branch = topic();
@@ -156,12 +160,32 @@ async function merge() {
     verifyPull(pull, commit, { base, head, branch: topic() });
     if ((await tip()) !== base)
       throw new Error('Integration head changed; recheck the PR');
-    const result = await github('pulls/' + number + '/merge', 'PUT', {
-      sha: head,
-      merge_method: 'merge'
+    // A PR can be retargeted between GET and PUT. Only advance the fixed
+    // integration ref, without force. Concurrent descendants fail fast.
+    const next = await github('git/commits', 'POST', {
+      message: 'Merge pull request #' + number + ' from aliyun/' + topic(),
+      tree: commit.commit.tree.sha,
+      parents: [base, head]
     });
-    if (!result.merged) throw new Error('Merge refused');
-    merged = result.sha;
+    const ref = await github('git/refs/heads/' + target, 'PATCH', {
+      sha: next.sha,
+      force: false
+    });
+    if (ref.object.sha !== next.sha)
+      throw new Error('Unexpected integration ref');
+    merged = next.sha;
+    for (let i = 0; i < 10; i++) {
+      const updated = await github('pulls/' + number);
+      if (
+        updated.merged &&
+        updated.merge_commit_sha === merged &&
+        updated.base.ref === target
+      )
+        break;
+      if (i === 9)
+        throw new Error('Verify the PR merge before dispatching a release');
+      await sleep(2000);
+    }
   }
   if (!sha.test(merged) || (await tip()) !== merged)
     throw new Error('A newer integration superseded this merge');

@@ -11,7 +11,7 @@ export function spVersion(runId) {
   return '0.0.0-sp.' + runId;
 }
 
-export function checkPackage(path, version, tools) {
+export function checkPackage(path, version, tools, commit) {
   const member = (name) =>
     JSON.parse(execFileSync('tar', ['-xOzf', path, 'package/' + name]));
   const pkg = member('package.json');
@@ -19,6 +19,8 @@ export function checkPackage(path, version, tools) {
     !/^0\.0\.0-sp\.[1-9]\d*$/.test(version) ||
     pkg.version !== version ||
     pkg.name !== 'esa-cli' ||
+    !/^[a-f0-9]{40}$/.test(commit) ||
+    pkg.esaBuildCommit !== commit ||
     pkg.publishConfig !== undefined ||
     !isDeepStrictEqual(member('dist/build/tools.json'), tools)
   )
@@ -39,9 +41,22 @@ export function canPublish(env, tip) {
   );
 }
 
-export function checkExisting(data, version, integrity) {
-  if (!Object.hasOwn(data.versions, version)) return false;
-  if (data.versions[version].dist.integrity !== integrity)
+export function checkExisting(data, version, integrity, commit) {
+  if (!Object.hasOwn(data.versions, version)) {
+    const earlier = Object.values(data.versions).find(
+      (pkg) =>
+        pkg.esaBuildCommit === commit && /^0\.0\.0-sp\.\d+$/.test(pkg.version)
+    );
+    if (earlier)
+      throw new Error(
+        'Use the existing release for this commit: esa-cli@' + earlier.version
+      );
+    return false;
+  }
+  if (
+    data.versions[version].dist.integrity !== integrity ||
+    data.versions[version].esaBuildCommit !== commit
+  )
     throw new Error('An immutable npm version already has different content');
   return true;
 }
@@ -70,6 +85,9 @@ async function run(mode) {
   if (mode === 'pack') {
     await verifyTools(tools);
     npm(['version', version, '--no-git-tag-version', '--ignore-scripts']);
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+    pkg.esaBuildCommit = env.GITHUB_SHA;
+    writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
     npm(['run', 'build']);
     npm([
       'pack',
@@ -79,7 +97,7 @@ async function run(mode) {
       '--silent'
     ]);
   }
-  const integrity = checkPackage(archive, version, tools);
+  const integrity = checkPackage(archive, version, tools, env.GITHUB_SHA);
   record.cli.integrity = integrity;
   const args = [
     'publish',
@@ -127,14 +145,14 @@ async function run(mode) {
   ).trim();
   if (!canPublish(env, tip))
     throw new Error('Refusing a stale or untrusted sp release');
-  if (!checkExisting(data, version, integrity)) {
+  if (!checkExisting(data, version, integrity, env.GITHUB_SHA)) {
     npm([...args, '--provenance']);
   }
   for (let i = 0; i < 12; i++) {
     const published = await metadata();
     if (
       published['dist-tags'].sp === version &&
-      checkExisting(published, version, integrity)
+      checkExisting(published, version, integrity, env.GITHUB_SHA)
     ) {
       appendFileSync(
         env.GITHUB_STEP_SUMMARY,

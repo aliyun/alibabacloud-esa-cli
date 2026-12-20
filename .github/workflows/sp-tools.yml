@@ -1,5 +1,6 @@
 name: Update sp tools
 on:
+  # Register this workflow on the initial sp push even before a master PR.
   push:
     branches: [test/cli-sp-1220]
   workflow_dispatch:
@@ -24,14 +25,11 @@ concurrency:
   queue: max
 
 jobs:
-  bootstrap:
-    if: github.event_name == 'push'
+  register:
+    if: github.event_name == 'push' && github.event.created
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: node --test scripts/sp/*.test.mjs
+      - run: echo 'Ready for tool updates on sp.'
 
   prepare:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'aliyun/alibabacloud-esa-cli' && github.ref == 'refs/heads/test/cli-sp-1220'
@@ -117,5 +115,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.merge.outputs.commit }}
         run: |
-          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release-sp.yml/dispatches" \
-            -f ref=test/cli-sp-1220 -f "inputs[commit]=$COMMIT"
+          url=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/release-sp.yml/dispatches" \
+            -f ref=test/cli-sp-1220 -f "inputs[commit]=$COMMIT" --jq .html_url)
+          test -n "$url"
+          echo "Tool update merged. [Track the separate release]($url) for $COMMIT." >> "$GITHUB_STEP_SUMMARY"

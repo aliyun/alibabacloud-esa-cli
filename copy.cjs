@@ -18,6 +18,7 @@ fs.copySync(
   'dist/commands/dev/ew2/devEntry.js'
 );
 fs.copySync('src/commands/dev/ew2/mock', 'dist/commands/dev/ew2/mock');
+fs.copySync('src/build/tools.json', 'dist/build/tools.json');
 fs.copySync('src/cliconfig.toml', 'dist/cliconfig.toml');
 fs.copySync('src/utils/install', 'dist/utils/install');
 fs.copySync('src/i18n/locales.json', 'dist/i18n/locales.json');

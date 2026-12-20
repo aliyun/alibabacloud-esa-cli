@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 import semver from 'semver';
 
 import { acquireTool } from './toolCache.js';
-import type { NpmToolSpec, ToolName } from './toolInstall.js';
+import {
+  toolPackages,
+  type NpmToolSpec,
+  type ToolName
+} from './toolInstall.js';
 
 export interface Toolchain {
   schemaVersion: 1;
@@ -11,25 +15,7 @@ export interface Toolchain {
 }
 
 const registry = 'https://registry.npmjs.org';
-const defaults: Toolchain = {
-  schemaVersion: 1,
-  tools: {
-    pcg: {
-      package: 'esa-pcg-cli',
-      version: '0.2.1-beta.11',
-      registry,
-      integrity:
-        'sha512-GumutEIBOPXrhmb1eG+ZtJLpWWRp/yoM4T9yX2NbkltqhCRiBt2f0B+GPlqMyCoZq0P3ehFN4YKBa8VEWwy9Bg=='
-    },
-    builder: {
-      package: 'esa-builders',
-      version: '0.0.1-beta.5',
-      registry,
-      integrity:
-        'sha512-W72zGUsPKw1eLJaxjzZxD4FYPdkVS3zyfwBjLlLYl9XEra7PCH07k63Xvl6c5qtMApccpzpj++i7pYscHaki1w=='
-    }
-  }
-};
+const bundledTools = new URL('./tools.json', import.meta.url);
 
 function fields(
   value: unknown,
@@ -45,13 +31,17 @@ function fields(
 }
 
 export function readToolchain(filename?: string): Toolchain {
-  if (filename === undefined) return defaults;
-  const raw = readFileSync(filename, 'utf8');
+  // Resolve the default beside the installed CLI, never in the project.
+  const raw = readFileSync(filename ?? bundledTools, 'utf8');
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
-    throw new Error('Invalid JSON in --toolchain file.');
+    throw new Error(
+      filename === undefined
+        ? 'Invalid JSON in the bundled build tool manifest.'
+        : 'Invalid JSON in --toolchain file.'
+    );
   }
   if (
     !fields(data, ['schemaVersion', 'tools']) ||
@@ -64,7 +54,7 @@ export function readToolchain(filename?: string): Toolchain {
     const spec = data.tools[name];
     if (
       !fields(spec, ['package', 'version', 'registry', 'integrity']) ||
-      spec.package !== defaults.tools[name].package
+      spec.package !== toolPackages[name]
     ) {
       throw new Error('Invalid tool descriptor for ' + name);
     }

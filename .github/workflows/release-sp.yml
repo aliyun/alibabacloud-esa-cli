@@ -1,0 +1,55 @@
+name: Release sp preview
+run-name: sp ${{ github.event_name }} · ${{ github.sha }}
+on:
+  push:
+    branches: [test/cli-sp-1220]
+  pull_request:
+    branches: [test/cli-sp-1220]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the current sp commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+cache-mode: none
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('check-sp-{0}', github.event.number) || 'npm-release-sp' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  package:
+    if: >-
+      github.repository == 'aliyun/alibabacloud-esa-cli' &&
+      (github.event_name == 'pull_request' ||
+       (github.ref == 'refs/heads/test/cli-sp-1220' &&
+        (github.event_name == 'push' || inputs.commit == github.sha)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - run: node --test scripts/sp/*.test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run tests/commands/build.toolchain.test.ts
+      - id: pack
+        run: |
+          mkdir -p release-artifacts
+          node scripts/sp/package.mjs pack
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: esa-cli-sp-${{ github.run_id }}
+          path: release-artifacts/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14

@@ -24,7 +24,11 @@ export interface NpmToolSpec {
   integrity: string;
 }
 
-const packages = { builder: 'esa-builders', pcg: 'esa-pcg-cli' };
+// Trust package names in code, even when reading the bundled version pins.
+export const toolPackages = Object.freeze<Record<ToolName, string>>({
+  builder: 'esa-builders',
+  pcg: 'esa-pcg-cli'
+});
 const bins = { builder: 'esa-builders', pcg: 'pcg' };
 
 export async function fileIntegrity(file: string) {
@@ -39,7 +43,7 @@ export async function installedToolEntry(
   spec: NpmToolSpec
 ) {
   const root = await realpath(directory);
-  const base = path.join(root, 'node_modules', packages[name]);
+  const base = path.join(root, 'node_modules', toolPackages[name]);
   const manifest = path.join(base, 'package.json');
   if (
     (await realpath(base)) !== base ||
@@ -50,7 +54,7 @@ export async function installedToolEntry(
   const pkg = JSON.parse(await readFile(manifest, 'utf8'));
   const bin = pkg.bin?.[bins[name]];
   if (
-    pkg.name !== packages[name] ||
+    pkg.name !== toolPackages[name] ||
     pkg.version !== spec.version ||
     typeof bin !== 'string' ||
     !bin ||
@@ -73,7 +77,7 @@ export async function withVerifiedTarball<T>(
   temporaryRoot = os.tmpdir()
 ) {
   if (
-    !Object.values(packages).includes(spec.package) ||
+    !Object.values(toolPackages).includes(spec.package) ||
     !semver.valid(spec.version) ||
     !/^[0-9]/.test(spec.version)
   ) {
@@ -131,7 +135,7 @@ export async function installToolAt(
   name: ToolName,
   spec: NpmToolSpec
 ) {
-  if (spec.package !== packages[name])
+  if (spec.package !== toolPackages[name])
     throw new Error('Unexpected tool package.');
   await writeFile(path.join(directory, 'package.json'), '{"private":true}\n', {
     mode: 0o600,

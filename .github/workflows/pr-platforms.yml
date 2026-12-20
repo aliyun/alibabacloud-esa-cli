@@ -3,7 +3,7 @@ run-name: 'PR #${{ github.event.pull_request.number }} platforms ${{ github.sha 
 
 on:
   pull_request:
-    branches: ['**']
+    branches-ignore: [test/cli-sp-1220]
     # Keep this union in sync with .github/actions/select-platforms/action.yml.
     paths:
       - 'bin/**'

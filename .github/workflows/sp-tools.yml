@@ -1,0 +1,121 @@
+name: Update sp tools
+on:
+  push:
+    branches: [test/cli-sp-1220]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Full sp commit SHA observed when choosing the tools
+        type: string
+        required: true
+      pcg:
+        description: Exact esa-pcg-cli version (empty to keep current)
+        type: string
+      builder:
+        description: Exact esa-builders version (empty to keep current)
+        type: string
+
+permissions:
+  contents: read
+cache-mode: none
+concurrency:
+  group: sp-tool-updates
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  bootstrap:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --test scripts/sp/*.test.mjs
+
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'aliyun/alibabacloud-esa-cli' && github.ref == 'refs/heads/test/cli-sp-1220'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      base: ${{ steps.request.outputs.base }}
+      head: ${{ steps.request.outputs.head }}
+      pr: ${{ steps.request.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/sp
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ inputs.base }}
+          PCG: ${{ inputs.pcg }}
+          BUILDER: ${{ inputs.builder }}
+        run: node scripts/sp/update.mjs prepare
+
+  check:
+    needs: prepare
+    if: needs.prepare.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - run: node scripts/sp/tools.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run tests/commands/build.toolchain.test.ts
+      - run: npm run build && cmp src/build/tools.json dist/build/tools.json
+
+  merge:
+    needs: [prepare, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      commit: ${{ steps.merge.outputs.commit }}
+    steps:
+      # Only the trusted workflow revision runs with write permissions.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/sp
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.prepare.outputs.base }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head }}
+          PR: ${{ needs.prepare.outputs.pr }}
+        run: node scripts/sp/update.mjs merge
+
+  dispatch:
+    needs: merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A GITHUB_TOKEN merge does not start another push workflow.
+      - name: Release the tested merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.merge.outputs.commit }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release-sp.yml/dispatches" \
+            -f ref=test/cli-sp-1220 -f "inputs[commit]=$COMMIT"

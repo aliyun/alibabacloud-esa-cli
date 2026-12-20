@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "tools": {
+    "pcg": {
+      "package": "esa-pcg-cli",
+      "version": "0.2.1-beta.11",
+      "registry": "https://registry.npmjs.org",
+      "integrity": "sha512-GumutEIBOPXrhmb1eG+ZtJLpWWRp/yoM4T9yX2NbkltqhCRiBt2f0B+GPlqMyCoZq0P3ehFN4YKBa8VEWwy9Bg=="
+    },
+    "builder": {
+      "package": "esa-builders",
+      "version": "0.0.1-beta.5",
+      "registry": "https://registry.npmjs.org",
+      "integrity": "sha512-W72zGUsPKw1eLJaxjzZxD4FYPdkVS3zyfwBjLlLYl9XEra7PCH07k63Xvl6c5qtMApccpzpj++i7pYscHaki1w=="
+    }
+  }
+}

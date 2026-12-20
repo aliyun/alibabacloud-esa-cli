@@ -189,6 +189,18 @@ describe('offline build planning and project configuration', () => {
     expect(zip.getEntry('assets/fc/code.zip')).toBeNull();
   });
 
+  it('plans Python with the bundled builder even when the project has its own tools.json', async () => {
+    writeFileSync(join(projectDir, 'esa.jsonc'), '{"framework":"python"}');
+    writeFileSync(join(projectDir, 'tools.json'), '{}');
+    const plan = await cli('build', '--plan');
+    expect(plan.exitCode, plan.stderr).toBe(0);
+    expect(JSON.parse(plan.stdout).tools).toEqual({
+      builder: readToolchain().tools.builder
+    });
+    expect(existsSync(join(projectDir, 'node_modules'))).toBe(false);
+    expect(existsSync(join(home, '.esa/tools'))).toBe(false);
+  });
+
   it('pins tools for planning without installing and keeps job inputs out of static assets', async () => {
     const defaults = readToolchain();
     const specified = structuredClone(defaults);

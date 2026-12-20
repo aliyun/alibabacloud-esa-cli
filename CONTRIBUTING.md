@@ -65,6 +65,12 @@ node bin/enter.cjs --help --skip-update-check
 
 一个 PR 尽量只处理一个问题。依赖变更需要同时更新 `package.json` 和 `package-lock.json`，不要提交私有 registry 地址、凭据、构建产物或测试报告。普通贡献无需修改包版本或创建发布标签，版本发布由维护者统一处理。
 
+### 更新构建工具
+
+`src/build/tools.json` 固定 PCG 和 Builder 的默认版本。更新其中一项时，同时提交该包的精确版本号和对应 npm 包的 `dist.integrity`（SHA-512），保留另一项的配置。构建时该文件会原样复制到 `dist/build/tools.json`，随 CLI 一起打包。
+
+本地和云端的常规构建都从安装的 CLI 读取这份清单，项目目录中的同名文件不会覆盖它。用 `esa build --plan` 检查当前项目会用到的工具，这条命令不会安装工具。执行构建时才会按需获取并校验工具包。
+
 ## 4. 运行检查
 
 提交代码前，在仓库根目录依次运行：

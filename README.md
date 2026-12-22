@@ -43,6 +43,8 @@ npx esa-cli --version
 
 Alternatively, install globally with `npm i -g esa-cli@latest`. Both `esa-cli` and `esa` are available after global installation.
 
+Before upgrading, check the [changelog](https://github.com/aliyun/alibabacloud-esa-cli/blob/master/CHANGELOG.md) and [release notes](https://github.com/aliyun/alibabacloud-esa-cli/tree/master/docs/releases) for compatibility changes. For prereleases missing from these files, check [GitHub Releases](https://github.com/aliyun/alibabacloud-esa-cli/releases). Run `npm view esa-cli dist-tags` to compare the installed version with the stable (`latest`) and preview (`beta`) channels.
+
 ## Getting Started
 
 ### 1. Create a Project

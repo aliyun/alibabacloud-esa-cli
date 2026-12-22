@@ -388,6 +388,44 @@ describe('routineUtils', () => {
       expect(server.getRoutineCodeVersionInfo).toHaveBeenCalledTimes(2);
     });
 
+    it('waits between missing responses, transient errors and a ready version', async () => {
+      const server = mockApiService();
+      server.getRoutineCodeVersionInfo
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ data: {} })
+        .mockResolvedValueOnce({ data: { Status: '' } })
+        .mockRejectedValueOnce(new Error('Temporary connection failure'));
+      (ApiService.getInstance as any).mockResolvedValue(server);
+
+      await expect(
+        waitForCodeVersionReady('test-project', 'v1', 'staging', 5000, 25)
+      ).resolves.toBe(true);
+      expect(server.getRoutineCodeVersionInfo).toHaveBeenCalledTimes(5);
+      expect(vi.mocked(sleep).mock.calls).toEqual([[25], [25], [25], [25]]);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('stops at the readiness timeout if status remains missing', async () => {
+      const server = mockApiService();
+      server.getRoutineCodeVersionInfo.mockResolvedValue({ data: {} });
+      (ApiService.getInstance as any).mockResolvedValue(server);
+      vi.useFakeTimers();
+      try {
+        vi.mocked(sleep).mockImplementation(async (ms) => {
+          vi.advanceTimersByTime(ms ?? 1000);
+        });
+        await expect(
+          waitForCodeVersionReady('test-project', 'v1', 'staging', 50, 25)
+        ).resolves.toBe(false);
+        expect(server.getRoutineCodeVersionInfo).toHaveBeenCalledTimes(2);
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringContaining('timed out')
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('should return false when status is not available', async () => {
       const server = mockApiService();
       server.getRoutineCodeVersionInfo.mockResolvedValue({
@@ -399,6 +437,7 @@ describe('routineUtils', () => {
         waitForCodeVersionReady('test-project', 'v1', 'production')
       ).resolves.toBe(false);
 
+      expect(sleep).not.toHaveBeenCalled();
       expect(logger.error).toHaveBeenCalledWith(
         expect.stringContaining('build failed')
       );

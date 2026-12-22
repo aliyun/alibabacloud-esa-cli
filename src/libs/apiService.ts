@@ -1200,7 +1200,9 @@ export class ApiService {
         agent: getProxyAgent,
         method: 'POST',
         body: formData,
-        headers: formData.getHeaders()
+        headers: formData.getHeaders(),
+        // Bound each attempt so a stalled upload cannot block the retry loop.
+        signal: AbortSignal.timeout(2 * 60 * 1000)
       });
 
       return ossRes && (ossRes.status === 200 || ossRes.status === 204);

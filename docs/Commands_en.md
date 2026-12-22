@@ -126,6 +126,8 @@ Output debug logs (default: false)
 
 Commit your code as a new version with an environment-variable snapshot, without deploying it. Production is the default environment.
 
+When `commit` or `deploy` uploads a new archive to OSS, each attempt has a two-minute timeout. The CLI makes up to three attempts.
+
 ```
 esa-cli commit [<ENTRY>] [OPTIONS]
 ```

@@ -140,6 +140,8 @@ esa-cli dev [<ENTRY>] [OPTIONS]
 
 **提交代码并保存为带环境变量快照的新版本，但不部署。默认环境为 production。**
 
+通过 `commit` 或 `deploy` 上传新版本的压缩包到 OSS 时，每次上传的超时时间为两分钟，最多尝试三次。
+
 ```
 esa-cli commit [<ENTRY>] [OPTIONS]
 ```

@@ -43,6 +43,8 @@ npx esa-cli --version
 
 也可执行 `npm i -g esa-cli@latest` 全局安装。安装后可使用 `esa-cli` 或 `esa` 命令。
 
+升级前，建议先查看[更新日志](https://github.com/aliyun/alibabacloud-esa-cli/blob/master/CHANGELOG.md)和[各版本发布说明](https://github.com/aliyun/alibabacloud-esa-cli/tree/master/docs/releases)，确认兼容性变化。若未找到预发布版本的说明，可查看 [GitHub Releases](https://github.com/aliyun/alibabacloud-esa-cli/releases)。运行 `npm view esa-cli dist-tags` 可查看稳定版（`latest`）和预览版（`beta`）对应的版本号，与本地版本对照。
+
 ## 快速开始
 
 ### 1. 创建项目

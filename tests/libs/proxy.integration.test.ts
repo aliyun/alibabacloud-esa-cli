@@ -278,6 +278,54 @@ describe('proxy transport integration', () => {
     expect(proxyRequests[0].body).toContain('name="policy"');
   });
 
+  it('aborts a stalled OSS request so the caller can retry', async () => {
+    const { ApiService } = await vi.importActual<
+      typeof import('../../src/libs/apiService.js')
+    >('../../src/libs/apiService.js');
+    const controller = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(controller.signal);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let contentLength: string | undefined;
+    let received = 0;
+    const stalled = http.createServer((req, res) => {
+      contentLength = req.headers['content-length'];
+      req.on('data', (chunk) => {
+        received += chunk.length;
+      });
+      // Let the upload finish, then expire the deadline without sending headers.
+      req.on('end', () => {
+        controller.abort();
+        // A request that ignored the signal would incorrectly accept this late response.
+        res.writeHead(204).end();
+      });
+    });
+    try {
+      const port = await listen(stalled);
+      const result = await ApiService.prototype.uploadToOss(
+        {
+          OSSAccessKeyId: 'test-oss-ak',
+          Signature: 'test-signature',
+          Url: `http://127.0.0.1:${port}/oss`,
+          Key: 'test-key',
+          Policy: 'test-policy',
+          XOssSecurityToken: 'test-token'
+        },
+        Buffer.from('test archive content')
+      );
+      expect(received).toBeGreaterThan(0);
+      expect(contentLength).toBe(String(received));
+      expect(timeout).toHaveBeenCalledWith(120000);
+      expect(controller.signal.aborted).toBe(true);
+      expect(result).toBe(false);
+    } finally {
+      timeout.mockRestore();
+      log.mockRestore();
+      stalled.close();
+    }
+  });
+
   it('re-evaluates NO_PROXY after a download redirect', async () => {
     vi.stubEnv('HTTP_PROXY', proxyUrl);
     vi.stubEnv('NO_PROXY', '127.0.0.1');

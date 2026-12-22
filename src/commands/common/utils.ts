@@ -568,7 +568,7 @@ export async function waitForCodeVersionReady(
       });
 
       const status = info?.data?.Status?.toLowerCase();
-      if (status === 'init') {
+      if (!status || status === 'init') {
         await sleep(intervalMs);
         continue;
       } else if (status === 'available') {
@@ -583,7 +583,8 @@ export async function waitForCodeVersionReady(
         return false;
       }
     } catch (e) {
-      // swallow and retry until timeout
+      // Keep the same polling interval after a transient API error.
+      await sleep(intervalMs);
     }
   }
   logger.error(

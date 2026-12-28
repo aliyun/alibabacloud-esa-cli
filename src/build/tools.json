@@ -3,15 +3,15 @@
   "tools": {
     "pcg": {
       "package": "esa-pcg-cli",
-      "version": "0.2.1-beta.11",
+      "version": "0.2.4-beta.0",
       "registry": "https://registry.npmjs.org",
-      "integrity": "sha512-GumutEIBOPXrhmb1eG+ZtJLpWWRp/yoM4T9yX2NbkltqhCRiBt2f0B+GPlqMyCoZq0P3ehFN4YKBa8VEWwy9Bg=="
+      "integrity": "sha512-sYVVOJBeCtUotzijemkGKXVemQSzJgkvkEzam6Tdz9bwPYRBheoEZYHvrbz2ksdRz7t6s1W7AJdlhcz3HLitEg=="
     },
     "builder": {
       "package": "esa-builders",
-      "version": "0.0.1-beta.5",
+      "version": "0.0.1-beta.12",
       "registry": "https://registry.npmjs.org",
-      "integrity": "sha512-W72zGUsPKw1eLJaxjzZxD4FYPdkVS3zyfwBjLlLYl9XEra7PCH07k63Xvl6c5qtMApccpzpj++i7pYscHaki1w=="
+      "integrity": "sha512-z+JMKKUKjIKD7p1qZlDHdD9SFGKSPgg+h1zLxwlfROAMD06WknfAwG030kw0B+Fx3DnG5aWddlrw/QygY7ZJLQ=="
     }
   }
 }

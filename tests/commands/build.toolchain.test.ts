@@ -1,9 +1,11 @@
 import {
+  existsSync,
   mkdirSync,
   realpathSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +14,10 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runBuild } from '../../src/build/execute';
+import { BuildInputFiles } from '../../src/build/inputFiles';
+import { resolveBuildPlan } from '../../src/build/resolve';
 import { BuildTools, readToolchain } from '../../src/build/toolchain';
+import { createWorkspace } from '../../src/build/workspace';
 
 describe('internal build toolchain', () => {
   it('uses the checked-in pins for both tools without sharing mutable state', () => {
@@ -169,6 +174,116 @@ describe('internal build toolchain', () => {
         vi.unstubAllEnvs();
         rmSync(base, { recursive: true, force: true });
       }
+    }
+  );
+});
+
+describe('isolated Go workspace', () => {
+  async function fixture(
+    work: string,
+    verify: (repo: string) => void,
+    goWork?: string
+  ) {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'esa-go-work-')));
+    const repo = join(base, 'repo');
+    const root = join(repo, 'apps/service');
+    try {
+      vi.stubEnv('GOWORK', goWork);
+      mkdirSync(join(repo, '.git'), { recursive: true });
+      for (const [index, dir] of [
+        '.',
+        'apps/service',
+        'shared lib',
+        'tools',
+        'unused',
+        'tools/nested',
+        '../outside'
+      ].entries()) {
+        mkdirSync(join(repo, dir), { recursive: true });
+        writeFileSync(
+          join(repo, dir, 'go.mod'),
+          `module example.test/lib${index}\n`
+        );
+        if (dir !== 'apps/service')
+          writeFileSync(join(repo, dir, 'lib.go'), 'package library\n');
+      }
+      writeFileSync(join(repo, 'go.work'), 'go 1.23.0\n' + work);
+      writeFileSync(join(repo, 'unrelated.txt'), 'leave this alone');
+      writeFileSync(join(repo, 'lib_test.go'), 'package library');
+      writeFileSync(join(root, 'main.go'), 'package main\nfunc main() {}');
+      symlinkSync(join(base, 'outside'), join(repo, 'linked'), 'junction');
+      const input = { projectRoot: root, projectConfig: { framework: 'go' } };
+      const workspace = await createWorkspace(
+        input,
+        resolveBuildPlan(input),
+        true,
+        [],
+        join(base, 'out'),
+        new BuildInputFiles(),
+        new BuildTools(readToolchain().tools)
+      );
+      try {
+        expect(workspace.ctx.repoRoot).not.toBe(repo);
+        verify(workspace.ctx.repoRoot);
+      } finally {
+        await workspace.cleanup();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+
+  it('copies declared use modules without pulling in unrelated directories', async () => {
+    await fixture(
+      'use (\n ./apps/service\n "./shared lib" // dependency\n)\nuse ./tools\n// use ./unused\n',
+      (repo) => {
+        for (const dir of ['shared lib', 'tools']) {
+          expect(existsSync(join(repo, dir, 'go.mod'))).toBe(true);
+          expect(existsSync(join(repo, dir, 'lib.go'))).toBe(true);
+        }
+        for (const omitted of [
+          'unused',
+          'tools/nested',
+          'linked',
+          'unrelated.txt'
+        ])
+          expect(existsSync(join(repo, omitted))).toBe(false);
+      }
+    );
+  });
+
+  it('does not copy the whole checkout for a root module', async () => {
+    await fixture(
+      'use .\nuse ./apps/service\nuse ./tools\n',
+      (repo) => {
+        expect(existsSync(join(repo, 'go.mod'))).toBe(true);
+        expect(existsSync(join(repo, 'lib.go'))).toBe(true);
+        expect(existsSync(join(repo, 'tools/go.mod'))).toBe(true);
+        expect(existsSync(join(repo, 'lib_test.go'))).toBe(false);
+        expect(existsSync(join(repo, 'unrelated.txt'))).toBe(false);
+        expect(existsSync(join(repo, 'unused'))).toBe(false);
+      },
+      'auto'
+    );
+  });
+
+  it('does not select workspace modules when GOWORK is off', async () => {
+    await fixture(
+      'use ./tools\nuse ./linked\n',
+      (repo) => {
+        expect(existsSync(join(repo, 'tools'))).toBe(false);
+      },
+      'off'
+    );
+  });
+
+  it.each(['../outside', './linked'])(
+    'rejects an out-of-checkout use target %s',
+    async (target) => {
+      await expect(fixture('use ' + target + '\n', () => {})).rejects.toThrow(
+        /go\.work/
+      );
     }
   );
 });

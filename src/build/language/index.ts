@@ -16,6 +16,10 @@ interface BuilderResponse {
   selected?: boolean;
   result?: {
     fc: { runtime: string; entrypoint: string[]; env?: Record<string, string> };
+    language: 'python' | 'go';
+    mode: 'framework' | 'functions';
+    meta?: Record<string, string>;
+    routes?: { route: string; file: string }[];
     staticDir?: string;
     warnings?: { code: string; message: string }[];
   };
@@ -75,6 +79,8 @@ async function runBuilder(
     'build',
     '--dir',
     ctx.root,
+    '--repo-root',
+    ctx.repoRoot,
     '--out',
     buildDir,
     '--result',
@@ -166,6 +172,17 @@ export async function packageLanguage(
   ) {
     throw failure('STEP_BUILD_FAILED', 'Invalid esa-builders entrypoint.');
   }
+  const { language, mode, meta } = result;
+  const version = meta?.[language];
+  const versionSource = meta?.[language + 'Source'];
+  const label = language === 'go' ? 'Go' : 'Python';
+  const versionInfo = version
+    ? `, ${label} ${version} (from ${versionSource ?? 'unknown'})`
+    : '';
+  const entryInfo = meta?.entrypoint ? `, entry ${meta.entrypoint}` : '';
+  ctx.log(`esa-builders: ${language} ${mode} mode${versionInfo}${entryInfo}`);
+  for (const route of result.routes ?? [])
+    ctx.log(`  route: ${route.route} → ${route.file}`);
   for (const warning of result.warnings ?? []) {
     ctx.warnings.push(warning.code + ': ' + warning.message);
   }
@@ -194,6 +211,12 @@ export async function packageLanguage(
       : undefined;
   return {
     hasBackend: true,
+    languageSummary: {
+      language,
+      languageMode: mode,
+      languageVersion: version,
+      languageVersionSource: versionSource
+    },
     runtime: result.fc.runtime,
     entrypoint: ['sh', START_SCRIPT, ...entry],
     generatedAssetsDir

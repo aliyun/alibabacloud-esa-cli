@@ -108,6 +108,34 @@ async function copySource(
   // Preserve relative paths for generated and pre-existing shared assets.
   // Copy only the selected workspace and assets, not unrelated sibling projects.
   const selected = [source];
+  // The builder resolves version files upwards. Preserve its search boundary
+  // and Python manifest stops without copying unrelated workspaces.
+  if (plan.language && within(boundary, source)) {
+    const names = [
+      '.python-version',
+      'pyproject.toml',
+      'Pipfile.lock',
+      'Pipfile',
+      'requirements.frozen.txt',
+      'requirements-frozen.txt',
+      'requirements.txt',
+      'requirements.in',
+      'requirements/prod.txt',
+      'go.mod',
+      'go.work'
+    ];
+    for (let dir = source; dir !== boundary;) {
+      dir = path.dirname(dir);
+      for (const name of names) {
+        const file = path.join(dir, name);
+        if (
+          lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
+          realpathSync(file) === file
+        )
+          selected.push(file);
+      }
+    }
+  }
   // Local CLI entries may live outside the workspace copied for PCG or EFC.
   // Resolve those against the original checkout, never relative to a temp dir.
   const entry = plan.erEntry && path.resolve(input.projectRoot, plan.erEntry);
@@ -265,6 +293,9 @@ export async function createWorkspace(
     const ctx: BackendContext = {
       log: input.requestMode ? (message) => console.log(message) : () => {},
       root,
+      // Upload assets are scoped to the project, but the builder still
+      // searches the checkout for version files, as in TestStep.
+      repoRoot: input.requestMode ? realpathSync(process.cwd()) : assetBoundary,
       tools,
       workDir,
       fcDir,

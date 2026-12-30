@@ -1,9 +1,17 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  realpathSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { runBuild } from '../../src/build/execute';
 import { BuildTools, readToolchain } from '../../src/build/toolchain';
 
 describe('internal build toolchain', () => {
@@ -67,4 +75,100 @@ describe('internal build toolchain', () => {
       ]
     });
   });
+
+  it.each([
+    ['git', 'go', 'go.work', '1.22.12'],
+    ['upload', 'python', '.python-version', '3.12'],
+    ['local', 'python', '.python-version', '3.12'],
+    ['local', 'go', 'go.mod', '1.22.12']
+  ])(
+    'supplies the repository version file for %s %s builds',
+    async (sourceOrigin, language, versionFile, version) => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), 'esa-builder-')));
+      const repo = join(base, 'repo space');
+      const root = join(repo, 'apps', 'service');
+      const entry = join(base, 'builder.cjs');
+      const outDir = join(base, 'result');
+      const requestPath = join(base, 'input.json');
+      const local = sourceOrigin === 'local';
+      try {
+        mkdirSync(root, { recursive: true });
+        mkdirSync(join(repo, '.git'));
+        writeFileSync(join(repo, versionFile), version);
+        writeFileSync(join(repo, 'unrelated.txt'), 'not a builder input');
+        writeFileSync(
+          join(root, 'esa.jsonc'),
+          JSON.stringify({ framework: language })
+        );
+        writeFileSync(join(root, language === 'go' ? 'main.go' : 'app.py'), '');
+        writeFileSync(
+          requestPath,
+          JSON.stringify({
+            schemaVersion: 1,
+            buildId: 'language',
+            projectDir: 'apps/service',
+            sourceOrigin,
+            contentKind: 'source',
+            capabilities: { efc: true }
+          })
+        );
+        writeFileSync(
+          entry,
+          `
+        const fs = require('node:fs'), path = require('node:path');
+        const arg = flag => process.argv[process.argv.indexOf(flag) + 1];
+        const repo = arg('--repo-root'), dir = arg('--dir');
+        const language = ${JSON.stringify(language)}, source = ${JSON.stringify(versionFile)};
+        const version = fs.readFileSync(path.join(repo,source),'utf8');
+        fs.writeFileSync(path.join(__dirname,'seen.json'), JSON.stringify({
+          repo, dir, version, unrelated:fs.existsSync(path.join(repo,'unrelated.txt'))
+        }));
+        fs.mkdirSync(arg('--out'),{recursive:true});
+        fs.writeFileSync(arg('--result'),JSON.stringify({ok:true,selected:true,result:{
+          language, mode:'framework', fc:{runtime:'custom',entrypoint:['server']},
+          meta:{[language]:version, [language+'Source']:source, other:'omit'}
+        }}));
+      `
+        );
+        vi.spyOn(process, 'cwd').mockReturnValue(repo);
+        vi.stubEnv('ESA_BUILD_REPORTING', 'artifact_stats');
+        vi.spyOn(BuildTools.prototype, 'acquire').mockResolvedValue({
+          entry,
+          cacheHit: true,
+          installDurationMs: 0,
+          verificationDurationMs: 0,
+          release: async () => {}
+        });
+        await runBuild({
+          root,
+          outDir,
+          requestPath: local ? undefined : requestPath,
+          cliOptions: {}
+        });
+        const seen = JSON.parse(readFileSync(join(base, 'seen.json'), 'utf8'));
+        expect(seen.dir).toBe(join(seen.repo, 'apps', 'service'));
+        expect(seen.version).toBe(version);
+        if (local) {
+          expect(seen.repo).not.toBe(repo);
+          expect(seen.unrelated).toBe(false);
+        } else {
+          expect(seen.repo).toBe(repo);
+          const result = JSON.parse(
+            readFileSync(join(outDir, 'result.json'), 'utf8')
+          );
+          expect(result.buildSummary).toMatchObject({
+            language,
+            languageMode: 'framework',
+            languageVersion: version,
+            languageVersionSource: versionFile
+          });
+          expect(result.buildSummary).not.toHaveProperty('other');
+        }
+      } finally {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        rmSync(base, { recursive: true, force: true });
+      }
+    }
+  );
 });

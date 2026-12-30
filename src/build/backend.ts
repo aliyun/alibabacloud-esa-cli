@@ -17,6 +17,7 @@ export interface BackendContext {
   releasePcg?: () => Promise<void>;
   requestMode?: boolean;
   root: string;
+  repoRoot: string;
   workDir: string;
   fcDir: string;
   contentKind: NonNullable<PlanInput['contentKind']>;
@@ -30,6 +31,12 @@ export interface BackendContext {
 
 export interface BackendResult {
   hasBackend: boolean;
+  languageSummary?: {
+    language: 'go' | 'python';
+    languageMode: 'framework' | 'functions';
+    languageVersion?: string;
+    languageVersionSource?: string;
+  };
   assetsDirectory?: string;
   generatedAssetsDir?: string;
   isrCacheDir?: string;

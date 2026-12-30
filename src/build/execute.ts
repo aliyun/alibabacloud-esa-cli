@@ -370,6 +370,7 @@ export async function runBuild({
         ...(ctx.reportedDetection && {
           buildSummary: {
             ...ctx.reportedDetection,
+            ...backend.languageSummary,
             isBackendProject: backend.hasBackend && !prebuilt
           }
         }),

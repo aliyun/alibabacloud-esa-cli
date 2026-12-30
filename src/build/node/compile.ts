@@ -6,12 +6,14 @@ import { transformSync } from 'esbuild';
 import ts from 'typescript';
 
 import {
+  bindRuntimeFile,
   compilationError,
   collectEsmSources,
   readRuntimeTsConfig,
   resolveNodeModuleFormat,
   runtimeJsPath,
   findCompiledRuntime,
+  inProject,
   validateRuntimeModule,
   transpileNodeImportEquals,
   type RuntimeTsConfig
@@ -159,12 +161,70 @@ function isRelativeSpecifier(spec: string): boolean {
   );
 }
 
-// Keep package imports intact. Resolving #name to a single emitted path here
-// would freeze a conditional import to the branch selected by the compiler.
+/** 只为项目内缺失的 outDir 文件安排隔离输出，不沿镜像中的软链写回源码目录。 */
+function missingOutput(root: string, file: string) {
+  if (!inProject(root, file)) return false;
+  let dir = root;
+  for (const part of path.relative(root, file).split(path.sep)) {
+    if (part.startsWith('.')) return false;
+    dir = path.join(dir, part);
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) return false;
+  }
+  return !fs.existsSync(file);
+}
+
+type AliasTargets = Map<string, Set<string>>;
+
+// Node 先选中条件分支，再加载该分支指定的文件。TS 解析时若找不到尚未
+// 生成的 JS 会直接退回 default，因此只把确定可生成的 outDir 文件视为已存在。
+function outputResolver(
+  root: string,
+  config: RuntimeTsConfig,
+  projected: Map<string, string>
+): ts.ModuleResolutionHost {
+  const { rootDir, outDir } = config.options;
+  if (!rootDir || !outDir || !inProject(root, outDir)) return ts.sys;
+  return {
+    ...ts.sys,
+    directoryExists: (dir) =>
+      ts.sys.directoryExists(dir) || inProject(outDir, dir),
+    fileExists(file) {
+      if (ts.sys.fileExists(file)) return true;
+      const ext = path.extname(file);
+      if (
+        !JS_SOURCE_EXTS[ext] ||
+        !inProject(outDir, file) ||
+        !missingOutput(root, file)
+      )
+        return false;
+      const stem = path
+        .join(rootDir, path.relative(outDir, file))
+        .slice(0, -ext.length);
+      for (const suffix of JS_SOURCE_EXTS[ext]) {
+        const input = stem + suffix;
+        if (
+          inProject(root, input) &&
+          !DECLARATION_RE.test(input) &&
+          isFile(input) &&
+          fs.realpathSync(input) === input
+        ) {
+          projected.set(file, input);
+          return true;
+        }
+      }
+      return false;
+    }
+  };
+}
+
+// 保留运行时 #imports 及所有条件分支。同一份源码可以有多个入口路径。
 function packageImportSources(
   literal: ts.StringLiteralLike,
   source: string,
-  config: RuntimeTsConfig
+  root: string,
+  config: RuntimeTsConfig,
+  targets?: AliasTargets
 ): Set<string> | undefined {
   if (
     !literal.text.startsWith('#') ||
@@ -174,7 +234,10 @@ function packageImportSources(
   const mode = isRequireLiteral(literal)
     ? ts.ModuleKind.CommonJS
     : ts.ModuleKind.ESNext;
+  const projected = new Map<string, string>();
+  const host = outputResolver(root, config, projected);
   const files = new Set<string>();
+  const seen = new Set<string>();
   let matched = false;
   for (const customConditions of [
     [],
@@ -192,24 +255,50 @@ function packageImportSources(
         noDtsResolution: true,
         customConditions
       },
-      ts.sys,
+      host,
       undefined,
       undefined,
       mode
     );
     if (!resolvedModule) continue;
     matched = true;
+    if (resolvedModule.isExternalLibraryImport) continue;
     const file = resolvedModule.resolvedFileName;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const input = projected.get(file) ?? file;
     if (
-      !resolvedModule.isExternalLibraryImport &&
-      SOURCE_EXT_RE.test(file) &&
-      !DECLARATION_RE.test(file) &&
-      !isFile(runtimeJsPath(file))
-    ) {
-      files.add(fs.realpathSync(file));
+      DECLARATION_RE.test(input) ||
+      !inProject(root, input) ||
+      (!LOCAL_JS_RE.test(input) && !SOURCE_EXT_RE.test(input))
+    )
+      continue;
+    const js = runtimeJsPath(input);
+    const ready = isFile(js);
+    const origin = fs.realpathSync(ready ? js : input);
+    if (!inProject(root, origin)) continue;
+    const requested = projected.has(file) ? file : runtimeJsPath(origin);
+    if (
+      !ready &&
+      fs.lstatSync(requested, { throwIfNoEntry: false })?.isSymbolicLink()
+    )
+      continue;
+    const real = ready
+      ? origin
+      : fs.realpathSync(findCompiledRuntime(origin, root, config) ?? origin);
+    files.add(real);
+    if (targets) {
+      const paths = targets.get(real) ?? new Set<string>();
+      paths.add(requested);
+      targets.set(real, paths);
     }
   }
   return matched ? files : undefined;
+}
+
+function needsAliasOutput(targets: AliasTargets, file: string) {
+  const paths = targets.get(file);
+  return paths && (paths.size > 1 || !paths.has(file));
 }
 
 /** 只解析项目内模块；包与内建模块交给 Node/nft。 */
@@ -300,6 +389,78 @@ function staticSpecifiers(source: string, code: string): Set<string> {
   return result;
 }
 
+/** 只有从当前文件创建的 Node loader 能按本文件的相对路径解析。 */
+function localRequireCalls(source: ts.SourceFile) {
+  const imports = new Map<ts.Declaration, 'factory' | 'module'>();
+  for (const node of source.statements) {
+    if (
+      !ts.isImportDeclaration(node) ||
+      !ts.isStringLiteral(node.moduleSpecifier) ||
+      !['module', 'node:module'].includes(node.moduleSpecifier.text)
+    )
+      continue;
+    const clause = node.importClause;
+    if (clause?.name) imports.set(clause, 'module');
+    const bindings = clause?.namedBindings;
+    if (!bindings) continue;
+    if (ts.isNamespaceImport(bindings)) {
+      imports.set(bindings, 'module');
+      continue;
+    }
+    for (const item of bindings.elements) {
+      if ((item.propertyName ?? item.name).text === 'createRequire')
+        imports.set(item, 'factory');
+    }
+  }
+  if (!imports.size) return;
+  const checker = bindRuntimeFile(source);
+  const declaration = (name: ts.Identifier) =>
+    checker.getSymbolAtLocation(name)?.declarations?.[0];
+  function imported(node: ts.Expression, kind: 'factory' | 'module') {
+    const binding = ts.isIdentifier(node) && declaration(node);
+    return binding && imports.get(binding) === kind;
+  }
+  return (call: ts.CallExpression) => {
+    let loader: ts.Expression = call.expression;
+    if (
+      ts.isPropertyAccessExpression(loader) &&
+      loader.name.text === 'resolve' &&
+      call.arguments.length === 1
+    )
+      loader = loader.expression;
+    if (ts.isIdentifier(loader)) {
+      const binding = declaration(loader);
+      if (!binding && loader.text === 'require' && loader === call.expression)
+        return true;
+      if (
+        !binding ||
+        !ts.isVariableDeclaration(binding) ||
+        !(ts.getCombinedNodeFlags(binding) & ts.NodeFlags.Const) ||
+        !binding.initializer
+      )
+        return false;
+      loader = binding.initializer;
+    }
+    if (!ts.isCallExpression(loader) || loader.arguments.length !== 1)
+      return false;
+    const base = loader.arguments[0];
+    if (
+      !ts.isPropertyAccessExpression(base) ||
+      base.name.text !== 'url' ||
+      !ts.isMetaProperty(base.expression) ||
+      base.expression.keywordToken !== ts.SyntaxKind.ImportKeyword
+    )
+      return false;
+    const factory = loader.expression;
+    return (
+      imported(factory, 'factory') ||
+      (ts.isPropertyAccessExpression(factory) &&
+        factory.name.text === 'createRequire' &&
+        imported(factory.expression, 'module'))
+    );
+  };
+}
+
 /** 收集转译产物中的模块字符串：静态 import/export、import()、require()。 */
 function moduleLiterals(
   file: string,
@@ -325,6 +486,7 @@ function moduleLiterals(
       ts.isSourceFile(decl.parent.parent.parent)
     );
   }
+  const created = code.includes('createRequire') && localRequireCalls(sf);
   const result: ts.StringLiteralLike[] = [];
   const visit = (node: ts.Node) => {
     if (
@@ -338,8 +500,11 @@ function moduleLiterals(
       node.arguments.length > 0 &&
       ts.isStringLiteralLike(node.arguments[0]) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) &&
-          (node.expression.text === 'require' || importEquals(node))))
+        (ts.isIdentifier(node.expression) && importEquals(node)) ||
+        (created
+          ? created(node)
+          : ts.isIdentifier(node.expression) &&
+            node.expression.text === 'require'))
     ) {
       result.push(node.arguments[0]);
     }
@@ -352,7 +517,7 @@ function moduleLiterals(
 function isRequireLiteral(literal: ts.StringLiteralLike): boolean {
   return (
     ts.isCallExpression(literal.parent) &&
-    ts.isIdentifier(literal.parent.expression)
+    literal.parent.expression.kind !== ts.SyntaxKind.ImportKeyword
   );
 }
 
@@ -362,13 +527,16 @@ export function selectFcJsEntriesForCompilation(
   entries: string[]
 ): string[] {
   if (entries.length === 0) return [];
-  const root = fs.realpathSync(rootDir);
+  return entries.filter(jsNeedsCompilation(fs.realpathSync(rootDir)));
+}
+
+function jsNeedsCompilation(root: string, config?: RuntimeTsConfig) {
   const emptyConfig: RuntimeTsConfig = {
     options: {},
     fileNames: []
   };
-  let config: RuntimeTsConfig | undefined;
   const dependencies = new Map<string, string[]>();
+  const aliases: AliasTargets = new Map();
 
   function findDependencies(source: string): string[] {
     const cached = dependencies.get(source);
@@ -390,7 +558,9 @@ export function selectFcJsEntriesForCompilation(
       const imports = packageImportSources(
         literal,
         source,
-        config ?? emptyConfig
+        root,
+        config ?? emptyConfig,
+        aliases
       );
       if (imports) {
         targets.push(...imports);
@@ -404,23 +574,13 @@ export function selectFcJsEntriesForCompilation(
         true,
         isRequireLiteral(literal)
       );
-      if (target) {
-        const relative = path.relative(root, target);
-        if (
-          relative !== '..' &&
-          !relative.startsWith('..' + path.sep) &&
-          !path.isAbsolute(relative) &&
-          !relative.split(path.sep).includes('node_modules')
-        ) {
-          targets.push(target);
-        }
-      }
+      if (target && inProject(root, target)) targets.push(target);
     }
     dependencies.set(source, targets);
     return targets;
   }
 
-  return entries.filter((entry) => {
+  return (entry: string) => {
     const pending = [fs.realpathSync(entry)];
     const visited = new Set<string>();
     while (pending.length > 0) {
@@ -428,13 +588,16 @@ export function selectFcJsEntriesForCompilation(
       if (visited.has(source)) continue;
       visited.add(source);
       for (const target of findDependencies(source)) {
-        if (SOURCE_EXT_RE.test(target) && !DECLARATION_RE.test(target))
+        if (
+          needsAliasOutput(aliases, target) ||
+          (SOURCE_EXT_RE.test(target) && !DECLARATION_RE.test(target))
+        )
           return true;
         if (LOCAL_JS_RE.test(target)) pending.push(target);
       }
     }
     return false;
-  });
+  };
 }
 
 function enumName(
@@ -501,7 +664,10 @@ export function compileRuntimeModules(
     ? undefined
     : esbuildCompilerOptions(config);
   const outputs = new Map<string, string>();
-  const owners = new Map<string, string>();
+  const aliases: AliasTargets = new Map();
+  type Edit = { start: number; end: number; spec: string; target: string };
+  const pending = new Map<string, { code: string; edits: Edit[] }>();
+  const needsCompilation = jsNeedsCompilation(rootDir, config);
   const runtimeRoot = path.join(rootDir, '.ts-build');
   if (fs.existsSync(runtimeRoot)) {
     throw compilationError(
@@ -538,7 +704,7 @@ export function compileRuntimeModules(
       rootDir,
       config,
       (literal, source) =>
-        packageImportSources(literal, source, config) ?? [
+        packageImportSources(literal, source, rootDir, config) ?? [
           resolveLocal(literal.text, source, rootDir, config)
         ]
     );
@@ -562,13 +728,6 @@ export function compileRuntimeModules(
       const source = queue.shift()!;
       if (outputs.has(source)) continue;
       const output = outputFor(source);
-      const owner = owners.get(output);
-      if (owner) {
-        throw compilationError(
-          `Runtime output collision: ${rel(output)} is produced by ${rel(owner)} and ${rel(source)}`
-        );
-      }
-      owners.set(output, source);
       outputs.set(source, output);
 
       if (!output.startsWith(runtimeRoot + path.sep)) {
@@ -635,17 +794,28 @@ export function compileRuntimeModules(
 
       const statics = staticSpecifiers(source, code);
       const preferJavaScript = !!options.preserveJavaScriptResolution && !isTs;
-      const edits: Array<{ start: number; end: number; text: string }> = [];
+      const edits: Edit[] = [];
       for (const literal of moduleLiterals(
         output,
         transformed.code,
         transformed.requireAliases
       )) {
         const spec = literal.text;
-        const imports = packageImportSources(literal, source, config);
+        const imports = packageImportSources(
+          literal,
+          source,
+          rootDir,
+          config,
+          aliases
+        );
         if (imports) {
           for (const file of imports) {
-            isolatedPath(file);
+            if (
+              LOCAL_JS_RE.test(file) &&
+              !needsAliasOutput(aliases, file) &&
+              !needsCompilation(file)
+            )
+              continue;
             queue.push(file);
           }
           continue;
@@ -675,13 +845,12 @@ export function compileRuntimeModules(
           }
           continue;
         }
-        let runtimeTarget = isolatedPath(target);
+        isolatedPath(target);
         if (
           /\.(?:[mc]?js|tsx?|mts|cts)$/.test(target) &&
           !DECLARATION_RE.test(target)
         ) {
           queue.push(target);
-          runtimeTarget = outputFor(target);
         } else if (
           path.extname(target) === '.json' &&
           rel(target)
@@ -690,7 +859,7 @@ export function compileRuntimeModules(
         ) {
           // 普通镜像跳过隐藏目录，只补齐实际解析到的本地 JSON 模块。
           const file = fs.realpathSync(target);
-          runtimeTarget = isolatedPath(file);
+          const runtimeTarget = isolatedPath(file);
           const parts = rel(file).toLowerCase().split('/');
           if (
             parts.some(
@@ -709,21 +878,46 @@ export function compileRuntimeModules(
             fs.copyFileSync(file, runtimeTarget);
           }
         }
-        const next = relativeSpecifier(path.dirname(output), runtimeTarget);
-        if (next !== spec) {
-          edits.push({
-            start: literal.getStart() + 1,
-            end: literal.getEnd() - 1,
-            text: next
-          });
+        edits.push({
+          start: literal.getStart() + 1,
+          end: literal.getEnd() - 1,
+          spec,
+          target
+        });
+      }
+      pending.set(source, { code: transformed.code, edits });
+    }
+    // 先保留每条 #imports 路径，再按各自的目录改写相对依赖。
+    const owners = new Map<string, string>();
+    for (const [source, file] of outputs) {
+      const requested = pending.has(source) && aliases.get(source);
+      const paths = requested ? [...requested].map(isolatedPath) : [file];
+      outputs.set(source, paths.includes(file) ? file : paths[0]);
+      for (const output of paths) {
+        const owner = owners.get(output);
+        if (owner) {
+          throw compilationError(
+            `Runtime output collision: ${rel(output)} is produced by ${rel(owner)} and ${rel(source)}`
+          );
         }
+        owners.set(output, source);
       }
-      let result = transformed.code;
-      for (const edit of edits.sort((a, b) => b.start - a.start)) {
-        result =
-          result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+    }
+    for (const [output, source] of owners) {
+      const module = pending.get(source);
+      if (!module) continue;
+      let result = module.code;
+      for (let i = module.edits.length - 1; i >= 0; i--) {
+        const { start, end, spec, target } = module.edits[i];
+        const file = outputs.get(target) ?? isolatedPath(target);
+        // 同一用户产物也被 #imports 引用时，两种引用都使用镜像中的文件。
+        const runtime = aliases.has(file)
+          ? (outputs.get(file) ?? isolatedPath(file))
+          : file;
+        const next = relativeSpecifier(path.dirname(output), runtime);
+        if (next !== spec)
+          result = result.slice(0, start) + next + result.slice(end);
       }
-
       fs.mkdirSync(path.dirname(output), { recursive: true });
       fs.writeFileSync(output, result);
       validateRuntimeModule(output, rootDir);

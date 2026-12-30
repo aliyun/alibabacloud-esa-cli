@@ -296,6 +296,16 @@ export function runtimeSourceRoot(
   return common;
 }
 
+export function inProject(root: string, file: string) {
+  const relative = path.relative(root, file);
+  return (
+    relative !== '..' &&
+    !relative.startsWith('..' + path.sep) &&
+    !path.isAbsolute(relative) &&
+    !relative.split(path.sep).includes('node_modules')
+  );
+}
+
 /** 只返回存在且新于源码的用户产物；不把 outDir 当作构建成功证明。 */
 export function findCompiledRuntime(
   source: string,
@@ -311,13 +321,14 @@ export function findCompiledRuntime(
   candidates.push(runtimeJsPath(source));
   const sourceStat = fs.statSync(source);
   for (const output of candidates) {
-    if (!/\.[mc]?js$/.test(output)) {
+    if (!/\.[mc]?js$/.test(output) || !inProject(rootDir, output)) {
       continue;
     }
     const outputStat = fs.statSync(output, { throwIfNoEntry: false });
     if (
       outputStat?.isFile() &&
       outputStat.mtimeMs >= sourceStat.mtimeMs &&
+      inProject(fs.realpathSync(rootDir), fs.realpathSync(output)) &&
       (outputStat.dev !== sourceStat.dev || outputStat.ino !== sourceStat.ino)
     ) {
       validateRuntimeModule(output, rootDir);
@@ -325,6 +336,19 @@ export function findCompiledRuntime(
     }
   }
   return null;
+}
+
+/** 仅绑定当前文件，按词法作用域识别局部声明，不读取项目依赖。 */
+export function bindRuntimeFile(source: ts.SourceFile): ts.TypeChecker {
+  const options = { allowJs: true, noResolve: true, noLib: true, types: [] };
+  return ts
+    .createProgram([source.fileName], options, {
+      ...ts.createCompilerHost(options),
+      getSourceFile: () => source,
+      fileExists: () => false,
+      readFile: () => undefined
+    })
+    .getTypeChecker();
 }
 
 function directlyExported(fn: ts.SignatureDeclaration): boolean {
@@ -375,19 +399,8 @@ function unboundCommonJsReference(source: ts.SourceFile) {
   visit(source, false);
   for (const candidate of candidates) {
     if (guarded.has(candidate.text)) continue;
-    // 只为可疑引用绑定当前文件，不加载项目依赖。使用 TS 模式避免 JS
-    // 推断把 exports.foo = ... 自身当成 exports 的局部声明。
-    if (!checker) {
-      const options = { noResolve: true, noLib: true, types: [] };
-      checker = ts
-        .createProgram([source.fileName], options, {
-          ...ts.createCompilerHost(options),
-          getSourceFile: () => source,
-          fileExists: () => false,
-          readFile: () => undefined
-        })
-        .getTypeChecker();
-    }
+    // 使用 TS 模式避免 JS 推断把 exports.foo = ... 自身当成局部声明。
+    checker ??= bindRuntimeFile(source);
     if (!checker.getSymbolAtLocation(candidate)) return candidate.text;
   }
 }

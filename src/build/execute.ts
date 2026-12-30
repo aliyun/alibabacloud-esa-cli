@@ -13,7 +13,8 @@ import {
   writeFcConfig,
   type BackendResult
 } from './backend.js';
-import { requestEfc ,
+import {
+  requestEfc,
   projectNodeVersion,
   pnpmLayout,
   runProjectCommand
@@ -21,7 +22,7 @@ import { requestEfc ,
 import { scanApi } from './detect.js';
 import { BuildInputFiles } from './inputFiles.js';
 import { packageLanguage } from './language/index.js';
-import { captureMeta, prepareMeta } from './meta/index.js';
+import { prepareMeta } from './meta/index.js';
 import { packageNode } from './node/index.js';
 import { describeArtifact, prepareOutput } from './output.js';
 import { resolveProjectPlan, type PlanOptions } from './plan.js';
@@ -190,9 +191,7 @@ export async function runBuild({
     const meta =
       buildApplication &&
       plan.tasks.includes('meta') &&
-      (plan.renderMode === 'server' || plan.framework === 'nuxtjs');
-    const nuxtStart =
-      meta && plan.framework === 'nuxtjs' ? await captureMeta(ctx) : undefined;
+      plan.renderMode === 'server';
     const dependencyEnv =
       allowed && plan.install.required && plan.tasks.includes('backend')
         ? pnpmLayout(plan, ctx.root, ctx.env)
@@ -248,7 +247,7 @@ export async function runBuild({
       checkBackendEntry(plan, ctx.allowed);
     }
     const finishMeta = meta
-      ? await step('prepare', () => prepareMeta(ctx, nuxtStart))
+      ? await step('prepare', () => prepareMeta(ctx))
       : undefined;
     if (tools.records.pcg) {
       await tools.measure('pcg', 'projectBuild', () =>

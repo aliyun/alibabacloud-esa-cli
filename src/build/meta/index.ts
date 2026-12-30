@@ -4,14 +4,10 @@ import path from 'node:path';
 import { measureDirectory } from '../artifactStats.js';
 import type { BackendContext, BackendResult } from '../backend.js';
 import { runTool } from '../commands.js';
-import { isNuxtStaticBuild } from '../detect.js';
 import { writeRuntimeHooks } from '../node/runtimeHooks.js';
 import { zipRuntime } from '../node/zip.js';
 
-import { captureMeta, nuxtAssets, type NuxtBuildStart } from './nuxt.js';
 import { info, outputPath } from './paths.js';
-
-export { captureMeta };
 
 const pcgOutput = '.pcg/output';
 const supported = new Set([
@@ -24,8 +20,7 @@ const supported = new Set([
   'sveltekit',
   'react-router',
   'remix',
-  'vike',
-  'vite'
+  'vike'
 ]);
 
 async function preparePcg(ctx: BackendContext, framework: string) {
@@ -126,27 +121,10 @@ async function preparePcg(ctx: BackendContext, framework: string) {
 /** Called after dependency installation. The caller runs the main command
  * exactly once between prepareMeta and its returned packaging callback. */
 export async function prepareMeta(
-  ctx: BackendContext,
-  start?: NuxtBuildStart
+  ctx: BackendContext
 ): Promise<() => Promise<BackendResult>> {
   const { framework, renderMode, build } = ctx.plan;
-  const nuxt = framework === 'nuxtjs';
-  const nuxtStart = start ?? (nuxt ? await captureMeta(ctx) : undefined);
-  let prepare =
-    ctx.allowed && renderMode === 'server' && !!framework && !!build.command;
-  if (prepare && nuxt) {
-    const manifest = JSON.parse(
-      await fs.readFile(path.join(ctx.root, 'package.json'), 'utf8')
-    );
-    prepare = !isNuxtStaticBuild(build.command, manifest.scripts);
-  }
-  const pack =
-    prepare && framework ? await preparePcg(ctx, framework) : undefined;
-  return async () => {
-    if (nuxtStart) {
-      const assets = await nuxtAssets(ctx, nuxtStart, !!pack);
-      if (assets !== undefined) return { hasBackend: false, ...assets };
-    }
-    return pack ? pack() : { hasBackend: false };
-  };
+  if (!ctx.allowed || renderMode !== 'server' || !framework || !build.command)
+    return async () => ({ hasBackend: false });
+  return preparePcg(ctx, framework);
 }

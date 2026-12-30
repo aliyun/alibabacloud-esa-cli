@@ -4,22 +4,10 @@ import path from 'node:path';
 import {
   ProjectDetector,
   getSupportedBuildFrameworks,
-  type DetectedFramework
+  type DetectionOptions
 } from '@alicloud-esa/framework-checker';
 
 const presets = new Set(getSupportedBuildFrameworks().map(({ slug }) => slug));
-export const metaFrameworks = new Set([
-  'nextjs',
-  'astro',
-  'nuxtjs',
-  'nitro',
-  'tanstack-start',
-  'solidstart',
-  'sveltekit',
-  'react-router',
-  'remix',
-  'vike'
-]);
 
 // Keep the planning path independent of the backend-runtime dependency tracer.
 const backendFrameworks = new Set([
@@ -45,8 +33,6 @@ export const languageFrameworks = new Set([
 
 interface Manifest {
   main?: string;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
   scripts?: Record<string, string>;
   engines?: { node?: string };
   devEngines?: { runtime?: { name?: string; version?: string } };
@@ -120,62 +106,32 @@ export function scanApi(root: string, compilationInputs?: string[]) {
   return { handlers, language };
 }
 
-// Read only literal clues. Never import or evaluate a project's config in --plan.
-function resolveMeta(
-  root: string,
-  frameworks: DetectedFramework[],
-  manifest: Manifest
-) {
-  const dedicated = frameworks.find(({ slug }) => metaFrameworks.has(slug));
-  if (dedicated) {
-    if (dedicated.slug === 'react-router' && dedicated.runtime === 'static') {
-      for (const ext of ['ts', 'js', 'mjs', 'cjs']) {
-        const file = 'react-router.config.' + ext;
-        if (!isFile(root, file)) continue;
-        const content = fs.readFileSync(path.join(root, file), 'utf8');
-        if (
-          /\bssr\s*:\s*true\b/.test(content) &&
-          !/\bssr\s*:\s*false\b/.test(content)
-        )
-          return { ...dedicated, runtime: 'server' as const };
-      }
-    }
-    return dedicated;
-  }
-  const vite = frameworks.find(({ slug }) => slug === 'vite');
-  if (!vite) return;
-  if (manifest.dependencies?.vike || manifest.devDependencies?.vike) {
-    return { ...vite, name: 'Vike', slug: 'vike', runtime: 'server' as const };
-  }
-  if (
-    vite.runtime === 'server' ||
-    ['ts', 'tsx', 'js', 'mjs'].some((ext) =>
-      isFile(root, 'src/entry-server.' + ext)
-    )
-  ) {
-    return { ...vite, runtime: 'server' as const };
-  }
-}
-
 export type ProjectAnalysis = ReturnType<typeof analyzeProject>;
 
-export function analyzeProject(root: string, requested?: string) {
+export function analyzeProject(
+  root: string,
+  requested?: string,
+  buildCommand?: string
+) {
   const detector = new ProjectDetector(root);
-  const detected = detector.detectAll();
+  const options: DetectionOptions | undefined = buildCommand
+    ? { buildCommand }
+    : undefined;
+  // A selected preset excludes unrelated matches in a combined application.
+  const selected =
+    requested && presets.has(requested)
+      ? detector.resolveFramework(requested, options)
+      : undefined;
+  const preset = selected?.framework;
+  const detected =
+    preset && selected
+      ? { ...selected, frameworks: [preset] }
+      : detector.detectAll(options);
+  const { frameworks } = detected;
   const manifest: Manifest = detected.hasPackageJson
     ? JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
     : {};
-  const slug = requested === 'vike' ? 'vite' : requested;
-  const preset =
-    slug && presets.has(slug)
-      ? detector.resolveFramework(slug).framework
-      : null;
-  if (requested === 'vike' && preset) {
-    Object.assign(preset, { slug: 'vike', name: 'Vike', runtime: 'server' });
-  }
-  // Explicit presets narrow the candidates. Automatic detection keeps combined apps.
-  const frameworks = preset ? [preset] : detected.frameworks;
-  const meta = resolveMeta(root, frameworks, manifest);
+  const meta = frameworks.find((f) => f.isMetaFramework);
   const backend = frameworks.find((f) => backendFrameworks.has(f.slug));
   const api = scanApi(root);
   const dev = manifest.devEngines?.runtime;
@@ -200,46 +156,7 @@ export function analyzeProject(root: string, requested?: string) {
         !languageFrameworks.has(f.slug)
     ),
     hasServerFramework: frameworks.some(
-      (f) => metaFrameworks.has(f.slug) || backendFrameworks.has(f.slug)
+      (f) => f.isMetaFramework || backendFrameworks.has(f.slug)
     )
   };
-}
-const NUXT_GENERATE =
-  /^(?:[A-Za-z_]\w*=[\w./,:=@%+-]*[ \t]+)*(?:(?:npx(?:[ \t]+(?:-y|--yes))?|(?:pnpm|yarn)[ \t]+exec|bunx)[ \t]+)?(?:nuxt|nuxi)[ \t]+generate(?=[ \t]|$)/;
-const LITERAL_NUXT_ARGS =
-  /^(?:[ \t]+(?:[\w./,:=@%+-]+|"[\w ./,:=@%+-]*"|'[\w ./,:=@%+-]*'))*$/;
-const NUXT_INFO_FLAG = /[ \t]["']?-(?:[hv]|-(?:help|version))(?=[= \t"']|$)/;
-const RUN_SCRIPT =
-  /^(?:(?:npm|pnpm|yarn|bun)[ \t]+run|npm[ \t]+run-script)[ \t]+([\w.][\w:.-]*)$/;
-const SCRIPT_SHORTCUT =
-  /^(?:pnpm|yarn)[ \t]+(build|generate|[\w.][\w.-]*:[\w:.-]+)$/;
-const MAX_SCRIPT_ALIASES = 32;
-
-/** Only expand literal script aliases. Do not evaluate shell expressions. */
-export function isNuxtStaticBuild(
-  command: unknown,
-  scripts?: Record<string, unknown> | null
-): boolean {
-  const visited = new Set<string>();
-  while (typeof command === 'string') {
-    const value = command.trim();
-    const generate = NUXT_GENERATE.exec(value);
-    if (generate) {
-      const args = value.slice(generate[0].length);
-      return LITERAL_NUXT_ARGS.test(args) && !NUXT_INFO_FLAG.test(args);
-    }
-    const name = (RUN_SCRIPT.exec(value) || SCRIPT_SHORTCUT.exec(value))?.[1];
-    if (
-      !name ||
-      !scripts ||
-      visited.has(name) ||
-      visited.size === MAX_SCRIPT_ALIASES ||
-      !Object.prototype.hasOwnProperty.call(scripts, name)
-    ) {
-      return false;
-    }
-    visited.add(name);
-    command = scripts[name];
-  }
-  return false;
 }

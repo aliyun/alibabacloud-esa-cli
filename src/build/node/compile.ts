@@ -12,6 +12,7 @@ import {
   runtimeJsPath,
   findCompiledRuntime,
   validateRuntimeModule,
+  transpileNodeImportEquals,
   type RuntimeTsConfig
 } from './typescript.js';
 
@@ -166,6 +167,33 @@ function resolveLocal(
   if (spec.startsWith('node:') || (preferJavaScript && isBuiltin(spec))) {
     return null;
   }
+  if (
+    spec.startsWith('#') &&
+    config.options.resolvePackageJsonImports !== false
+  ) {
+    // A package import can refer to the future .js file of a local .ts source.
+    // Leave JS and external targets intact for the runtime dependency tracer.
+    const { resolvedModule } = ts.resolveModuleName(
+      spec,
+      source,
+      {
+        moduleResolution: ts.ModuleResolutionKind.NodeNext,
+        resolvePackageJsonImports: true
+      },
+      ts.sys,
+      undefined,
+      undefined,
+      isRequire ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext
+    );
+    if (resolvedModule && !resolvedModule.isExternalLibraryImport) {
+      const file = resolvedModule.resolvedFileName;
+      if (SOURCE_EXT_RE.test(file) && !DECLARATION_RE.test(file)) {
+        if (preferJavaScript && isFile(runtimeJsPath(file))) return null;
+        return fs.realpathSync(file);
+      }
+    }
+    if (resolvedModule) return null;
+  }
   const local = isRelativeSpecifier(spec) || path.isAbsolute(spec);
   const candidates = local
     ? [path.resolve(path.dirname(source), spec)]
@@ -251,6 +279,39 @@ function moduleLiterals(file: string, code: string): ts.StringLiteralLike[] {
     true,
     ts.ScriptKind.JS
   );
+  // NodeNext lowers import = require to a createRequire binding, whose
+  // generated name may vary if a user declaration occupies it.
+  const factories = new Set<string>();
+  const loaders = new Set(['require']);
+  for (const statement of sf.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      ['node:module', 'module'].includes(statement.moduleSpecifier.text)
+    ) {
+      const names = statement.importClause?.namedBindings;
+      if (names && ts.isNamedImports(names)) {
+        for (const element of names.elements) {
+          if ((element.propertyName ?? element.name).text === 'createRequire')
+            factories.add(element.name.text);
+        }
+      }
+    }
+    if (ts.isVariableStatement(statement)) {
+      for (const { name, initializer } of statement.declarationList
+        .declarations) {
+        if (
+          ts.isIdentifier(name) &&
+          initializer &&
+          ts.isCallExpression(initializer) &&
+          ts.isIdentifier(initializer.expression) &&
+          factories.has(initializer.expression.text) &&
+          initializer.arguments[0]?.getText(sf) === 'import.meta.url'
+        )
+          loaders.add(name.text);
+      }
+    }
+  }
   const result: ts.StringLiteralLike[] = [];
   const visit = (node: ts.Node) => {
     if (
@@ -264,8 +325,7 @@ function moduleLiterals(file: string, code: string): ts.StringLiteralLike[] {
       node.arguments.length > 0 &&
       ts.isStringLiteralLike(node.arguments[0]) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) &&
-          node.expression.text === 'require'))
+        (ts.isIdentifier(node.expression) && loaders.has(node.expression.text)))
     ) {
       result.push(node.arguments[0]);
     }
@@ -278,8 +338,7 @@ function moduleLiterals(file: string, code: string): ts.StringLiteralLike[] {
 function isRequireLiteral(literal: ts.StringLiteralLike): boolean {
   return (
     ts.isCallExpression(literal.parent) &&
-    ts.isIdentifier(literal.parent.expression) &&
-    literal.parent.expression.text === 'require'
+    ts.isIdentifier(literal.parent.expression)
   );
 }
 
@@ -304,7 +363,7 @@ export function selectFcJsEntriesForCompilation(
     const code = fs.readFileSync(source, 'utf8');
     for (const literal of moduleLiterals(source, code)) {
       const spec = literal.text;
-      if (isBuiltin(spec) || spec.startsWith('#')) continue;
+      if (isBuiltin(spec)) continue;
       const localPath = isRelativeSpecifier(spec) || path.isAbsolute(spec);
       if (!localPath && !config) {
         try {
@@ -499,21 +558,33 @@ export function compileRuntimeModules(
       }
 
       const code = fs.readFileSync(source, 'utf8');
-      const format = resolveNodeModuleFormat(source, rootDir);
+      const format = resolveNodeModuleFormat(
+        source,
+        rootDir,
+        config.options,
+        code
+      );
       if (isTs) compilerOptions ??= esbuildCompilerOptions(config);
       let transformed: { code: string; warnings: Array<{ text: string }> };
       try {
         transformed = isTs
-          ? transformSync(code, {
+          ? (transpileNodeImportEquals(
+              rel(source),
+              code,
+              format,
+              config.options
+            ) ??
+            transformSync(code, {
               loader: 'ts',
               format,
               platform: 'node',
               sourcefile: rel(source),
               tsconfigRaw: { compilerOptions },
               logLevel: 'silent'
-            })
+            }))
           : { code, warnings: [] };
       } catch (error) {
+        if ((error as { code?: string }).code === 'BUILD_FAILED') throw error;
         const first = (error as { errors?: Array<{ text: string }> })
           .errors?.[0]?.text;
         throw compilationError(

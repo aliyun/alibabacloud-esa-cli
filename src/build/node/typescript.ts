@@ -15,9 +15,88 @@ export type NodeModuleFormat = 'esm' | 'cjs';
 /** 显式扩展名优先，其余模块取最近 package.json（遇到包边界即停止）。 */
 export function resolveNodeModuleFormat(
   file: string,
-  rootDir: string
+  rootDir: string,
+  options?: ts.CompilerOptions,
+  code?: string
 ): NodeModuleFormat {
-  return moduleScope(file, rootDir).format;
+  const scope = moduleScope(file, rootDir);
+  // 仅为原先无法按 CJS 转译的 ESM 专属语法切换格式。没有 type 的
+  // .js 会由 EFC 的 Node 识别语法，普通 .ts 仍沿用原来的 CJS 输出。
+  if (
+    !scope.explicit &&
+    file.endsWith('.ts') &&
+    code &&
+    (options?.module === ts.ModuleKind.ESNext ||
+      options?.module === ts.ModuleKind.ES2022 ||
+      options?.module === ts.ModuleKind.ES2020 ||
+      options?.module === ts.ModuleKind.Preserve) &&
+    usesImportMetaOrTopLevelAwait(
+      ts.createSourceFile(file, code, ts.ScriptTarget.Latest)
+    )
+  )
+    return 'esm';
+  return scope.format;
+}
+
+function usesImportMetaOrTopLevelAwait(node: ts.Node, nested = false): boolean {
+  if (
+    ts.isMetaProperty(node) &&
+    node.keywordToken === ts.SyntaxKind.ImportKeyword
+  )
+    return true;
+  if (
+    !nested &&
+    (ts.isAwaitExpression(node) ||
+      (ts.isForOfStatement(node) && node.awaitModifier))
+  )
+    return true;
+  const childNested = nested || ts.isFunctionLike(node);
+  return (
+    ts.forEachChild(node, (child) =>
+      usesImportMetaOrTopLevelAwait(child, childNested)
+    ) ?? false
+  );
+}
+
+/** esbuild 将 ESM 的 import = require 转为裸 require。只对该语法用
+ * TypeScript 的 Node 规则生成 createRequire，沿用源码路径及依赖改写。 */
+export function transpileNodeImportEquals(
+  file: string,
+  code: string,
+  format: NodeModuleFormat,
+  options: ts.CompilerOptions
+) {
+  if (format !== 'esm' || !code.includes('require')) return;
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest);
+  if (
+    !source.statements.some(
+      (s) =>
+        ts.isImportEqualsDeclaration(s) &&
+        !s.isTypeOnly &&
+        ts.isExternalModuleReference(s.moduleReference)
+    )
+  )
+    return;
+  // transpileModule 不查项目的 package.json。用 .mts 提供已确定的 ESM 作用域。
+  const result = ts.transpileModule(code, {
+    fileName: file.replace(/\.ts$/, '.mts'),
+    compilerOptions: {
+      module: ts.ModuleKind.NodeNext,
+      target: options.target ?? ts.ScriptTarget.ESNext,
+      experimentalDecorators: options.experimentalDecorators,
+      useDefineForClassFields: options.useDefineForClassFields,
+      verbatimModuleSyntax: options.verbatimModuleSyntax
+    },
+    reportDiagnostics: true
+  });
+  const error = result.diagnostics?.find(
+    (d) => d.category === ts.DiagnosticCategory.Error
+  );
+  if (error)
+    throw compilationError(
+      `TypeScript precompile failed: ${file}: ${ts.flattenDiagnosticMessageText(error.messageText, ' ')}`
+    );
+  return { code: result.outputText, warnings: [] };
 }
 
 /** explicit=false 表示无 type 的 .js，Node 会对其做模块语法探测。 */
@@ -165,74 +244,96 @@ export function findCompiledRuntime(
   return null;
 }
 
-/** 对确定性语法错配做构建期检查；合法 createRequire 的局部绑定不误判。 */
+function directlyExported(fn: ts.SignatureDeclaration): boolean {
+  if (ts.isExportAssignment(fn.parent)) return true;
+  const declaration = ts.isVariableDeclaration(fn.parent) ? fn.parent : fn;
+  return !!(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export);
+}
+
+/** 只检查无条件执行的模块代码及直接导出的函数，不推断条件分支和可选依赖。 */
+function unboundCommonJsReference(source: ts.SourceFile) {
+  let checker: ts.TypeChecker | undefined;
+  const candidates: ts.Identifier[] = [];
+  const guarded = new Set<string>();
+  const visit = (node: ts.Node, conditional: boolean): void => {
+    if (ts.isTypeOfExpression(node) && ts.isIdentifier(node.expression))
+      guarded.add(node.expression.text);
+    if (!conditional && ts.isIdentifier(node)) {
+      const parent = node.parent;
+      if (
+        (node.text === 'require' &&
+          ts.isCallExpression(parent) &&
+          parent.expression === node &&
+          !parent.questionDotToken) ||
+        ((ts.isPropertyAccessExpression(parent) ||
+          ts.isElementAccessExpression(parent)) &&
+          parent.expression === node &&
+          !parent.questionDotToken &&
+          (node.text === 'exports' ||
+            (node.text === 'module' &&
+              ts.isPropertyAccessExpression(parent) &&
+              parent.name.text === 'exports')))
+      )
+        candidates.push(node);
+    }
+    const guardedBranch =
+      conditional ||
+      ts.isIfStatement(node) ||
+      ts.isSwitchStatement(node) ||
+      ts.isConditionalExpression(node) ||
+      ts.isTryStatement(node) ||
+      (ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+          node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) ||
+      (ts.isFunctionLike(node) && !directlyExported(node));
+    ts.forEachChild(node, (child) => visit(child, guardedBranch));
+  };
+  visit(source, false);
+  for (const candidate of candidates) {
+    if (guarded.has(candidate.text)) continue;
+    // 只为可疑引用绑定当前文件，不加载项目依赖。使用 TS 模式避免 JS
+    // 推断把 exports.foo = ... 自身当成 exports 的局部声明。
+    if (!checker) {
+      const options = { noResolve: true, noLib: true, types: [] };
+      checker = ts
+        .createProgram([source.fileName], options, {
+          ...ts.createCompilerHost(options),
+          getSourceFile: () => source,
+          fileExists: () => false,
+          readFile: () => undefined
+        })
+        .getTypeChecker();
+    }
+    if (!checker.getSymbolAtLocation(candidate)) return candidate.text;
+  }
+}
+
+/** 对确定性语法错配做构建期检查，保留局部绑定与用户已有的编译产物。 */
 export function validateRuntimeModule(file: string, rootDir: string): void {
   const { format, explicit } = moduleScope(file, rootDir);
+  if (!explicit) return;
   const source = ts.createSourceFile(
-    file,
+    'runtime.ts',
     fs.readFileSync(file, 'utf8'),
     ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.JS
+    true
   );
-  const bindings = new Set<string>();
-  for (const statement of source.statements) {
-    if (ts.isVariableStatement(statement)) {
-      for (const decl of statement.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) bindings.add(decl.name.text);
-      }
-    }
-    if (ts.isImportDeclaration(statement)) {
-      if (statement.importClause?.name)
-        bindings.add(statement.importClause.name.text);
-      const named = statement.importClause?.namedBindings;
-      if (named && ts.isNamespaceImport(named)) bindings.add(named.name.text);
-      if (named && ts.isNamedImports(named))
-        named.elements.forEach((e) => bindings.add(e.name.text));
-    }
-    if (ts.isFunctionDeclaration(statement) && statement.name)
-      bindings.add(statement.name.text);
+  let mismatch: string | undefined;
+  if (format === 'esm') {
+    mismatch = unboundCommonJsReference(source);
+  } else if (
+    ts.isExternalModule(source) ||
+    usesImportMetaOrTopLevelAwait(source)
+  ) {
+    mismatch = 'ES module syntax';
   }
-  let mismatch = false;
-  const visit = (node: ts.Node) => {
-    // 函数内的调用可能受参数/局部绑定控制，不在保守的顶层检查范围。
-    if (ts.isFunctionLike(node)) return;
-    if (format === 'esm') {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'require' &&
-        !bindings.has('require')
-      )
-        mismatch = true;
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'module' &&
-        node.name.text === 'exports' &&
-        !bindings.has('module')
-      )
-        mismatch = true;
-    } else if (
-      explicit &&
-      (ts.isImportDeclaration(node) ||
-        ts.isExportDeclaration(node) ||
-        ts.isExportAssignment(node) ||
-        (ts.canHaveModifiers(node) &&
-          ts
-            .getModifiers(node)
-            ?.some(
-              (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
-            )))
-    ) {
-      mismatch = true;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
   if (mismatch)
     throw compilationError(
-      `Module format mismatch: ${path.relative(rootDir, file)} is parsed as ${format} by Node`
+      `Module format mismatch: ${path.relative(rootDir, file)} is parsed as ${format} by Node. ${mismatch} is unavailable here. ` +
+        (format === 'esm'
+          ? 'Use ES module syntax or a .cjs file.'
+          : 'Use CommonJS syntax or a .mjs file.')
     );
 }
 

@@ -164,11 +164,16 @@ function compileHandlers(root: string, files: string[]) {
   };
 }
 
+interface TraceOptions {
+  conditions: string[];
+  efcRuntime: ReturnType<typeof nodeRuntime>;
+}
+
 async function traceHandlers(
   rootDir: string,
   outDir: string,
   files: string[],
-  conditions: string[],
+  trace: TraceOptions,
   log: BackendContext['log']
 ) {
   log('No backend framework but /api/ has FC handler files');
@@ -178,7 +183,7 @@ async function traceHandlers(
     const result = await buildFcBundle({
       rootDir,
       outDir,
-      conditions,
+      ...trace,
       compiledEntries,
       port: 3000
     });
@@ -218,7 +223,7 @@ async function traceBackend(
   rootDir: string,
   outDir: string,
   frameworks: string[],
-  conditions: string[],
+  trace: TraceOptions,
   log: BackendContext['log'],
   entry?: string
 ) {
@@ -237,7 +242,7 @@ async function traceBackend(
     const result = await buildBackendRuntime({
       rootDir,
       outDir,
-      conditions,
+      ...trace,
       port: 3000,
       frameworkSlug,
       entry: runtimeEntry ? [runtimeEntry] : undefined,
@@ -267,6 +272,7 @@ export async function writeNodeRuntime(
   // Resolve the same target as conf.jsonc, even on a Node 20 build host.
   const target = nodeRuntime(ctx.config, ctx.requestedNode);
   const conditions = ['node', 'node-addons', 'module-sync'];
+  const trace = { conditions, efcRuntime: target };
   ctx.log(
     `EFC trace target=${target} host=${process.version} conditions=${conditions.join(',')}`
   );
@@ -275,15 +281,8 @@ export async function writeNodeRuntime(
   );
   try {
     const result = handlers
-      ? await traceHandlers(ctx.root, outDir, handlers, conditions, ctx.log)
-      : await traceBackend(
-          ctx.root,
-          outDir,
-          frameworks,
-          conditions,
-          ctx.log,
-          entry
-        );
+      ? await traceHandlers(ctx.root, outDir, handlers, trace, ctx.log)
+      : await traceBackend(ctx.root, outDir, frameworks, trace, ctx.log, entry);
     for (const warning of result.warnings.slice(0, 5))
       ctx.warnings.push('nft warning: ' + warning.message);
     await writeRuntimeHooks(outDir);

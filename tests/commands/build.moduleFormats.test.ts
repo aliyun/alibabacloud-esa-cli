@@ -147,3 +147,97 @@ it('continues to accept dynamic import in CommonJS', () => {
   const file = write('app.cjs', 'module.exports = () => import("node:fs")');
   expect(() => validateRuntimeModule(file, root)).not.toThrow();
 });
+
+it.each([
+  [
+    'import.meta in the entry',
+    'console.log(!!import.meta.url, typeof x, x)',
+    'export default "ok"',
+    'true string ok'
+  ],
+  [
+    'top-level await in the dependency',
+    'console.log(typeof x, x)',
+    'export default await Promise.resolve("ok")',
+    'string ok'
+  ]
+])(
+  'preserves the ESM value across static imports with %s',
+  (_, body, dependency, expected) => {
+    write(
+      'tsconfig.json',
+      '{"compilerOptions":{"module":"ESNext","target":"ES2022"}}'
+    );
+    write('helper.ts', dependency);
+    write('proxy.ts', 'export {default} from "./helper.js"');
+    const server = write('server.ts', 'import x from "./proxy.js"; ' + body);
+    const other = write('other.ts', 'export const x = 1');
+    const { outputs } = compileRuntimeModules({
+      rootDir: root,
+      entries: [other, server]
+    });
+    expect(readFileSync(outputs.get(other)!, 'utf8')).toContain(
+      'module.exports'
+    );
+    expect(readFileSync(outputs.get(server)!, 'utf8')).toContain('import ');
+    // EFC >= 22 detects ESM syntax by default. Older CI hosts need an explicit hint.
+    const args =
+      Number(process.versions.node.split('.')[0]) >= 22
+        ? []
+        : ['--experimental-default-type=module'];
+    const output = execFileSync(
+      process.execPath,
+      [...args, outputs.get(server)!],
+      { encoding: 'utf8' }
+    );
+    expect(output.trim()).toBe(expected);
+  }
+);
+
+it('keeps explicit and compiled neighbors intact and terminates on cyclic re-exports', () => {
+  write('tsconfig.json', '{"compilerOptions":{"module":"ESNext"}}');
+  mkdirSync(join(root, 'lib'));
+  write('lib/package.json', '{"type":"commonjs"}');
+  const explicit = write('lib/child.ts', 'export const x = 1');
+  const cts = write('legacy.cts', 'export const y = 1');
+  const user = write('ready.ts', 'export default 0');
+  const emitted = write('ready.js', 'module.exports = 1');
+  const cycle = write('cycle.ts', 'export * from "./server.js"');
+  const server = write(
+    'server.ts',
+    [
+      'import "./lib/child.js"; import "./ready.js"; import "./legacy.cjs";',
+      'export * from "./cycle.js"; export const url = import.meta.url;'
+    ].join('\n')
+  );
+  const { outputs } = compileRuntimeModules({
+    rootDir: root,
+    entries: [server]
+  });
+  for (const file of [explicit, cts])
+    expect(readFileSync(outputs.get(file)!, 'utf8')).toContain(
+      'module.exports'
+    );
+  expect(outputs.get(user)).toBe(emitted);
+  expect(readFileSync(outputs.get(cycle)!, 'utf8')).toContain('export *');
+});
+
+it('does not propagate the format across type-only or dynamic imports', () => {
+  write('tsconfig.json', '{"compilerOptions":{"module":"ESNext"}}');
+  const other = write(
+    'other.ts',
+    'export type Kind = string; export const x = 1'
+  );
+  const server = write(
+    'server.ts',
+    [
+      'import {type Kind} from "./other.js"; export type {Kind} from "./other.js";',
+      'export const url: Kind = import.meta.url; export const lazy = () => import("./other.js");'
+    ].join('\n')
+  );
+  const { outputs } = compileRuntimeModules({
+    rootDir: root,
+    entries: [server]
+  });
+  expect(readFileSync(outputs.get(other)!, 'utf8')).toContain('module.exports');
+});

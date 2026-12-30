@@ -91,3 +91,51 @@ it('leaves existing JavaScript and external package aliases to Node', () => {
     result.cleanup();
   }
 });
+
+it('keeps every runtime branch of a package import and never compiles the types branch', () => {
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      imports: {
+        '#x': {
+          types: './lib/types.ts',
+          'node-addons': './lib/native.js',
+          'module-sync': './lib/sync.js',
+          default: './lib/fallback.js'
+        }
+      }
+    })
+  );
+  const source = join(root, 'index.ts');
+  writeFileSync(source, "export { default } from '#x'");
+  for (const name of ['types', 'sync', 'native', 'fallback']) {
+    writeFileSync(join(root, 'lib', name + '.ts'), "export default 'ts'");
+  }
+  writeFileSync(join(root, 'lib/native.js'), "export default 'existing'");
+  const result = compileRuntimeModules({ rootDir: root, entries: [source] });
+  try {
+    expect(readFileSync(result.outputs.get(source)!, 'utf8')).toContain('#x');
+    expect([...result.outputs.keys()].sort()).toEqual(
+      [source, join(root, 'lib/fallback.ts'), join(root, 'lib/sync.ts')].sort()
+    );
+    expect(
+      readFileSync(join(result.runtimeRoot, 'lib/native.js'), 'utf8')
+    ).toContain('existing');
+  } finally {
+    result.cleanup();
+  }
+});
+
+it('does not compile a JavaScript handler just because a parameter shadows a loader', () => {
+  const source = join(root, 'index.js');
+  writeFileSync(
+    source,
+    `import {createRequire} from 'node:module';
+    const load=createRequire(import.meta.url);
+    function local(load) { return load('./asset') }
+    export default local(x => x);`
+  );
+  writeFileSync(join(root, 'asset.ts'), 'export const asset = 1');
+  expect(selectFcJsEntriesForCompilation(root, [source])).toEqual([]);
+});

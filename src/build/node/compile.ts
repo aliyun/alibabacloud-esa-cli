@@ -7,6 +7,7 @@ import ts from 'typescript';
 
 import {
   compilationError,
+  collectEsmSources,
   readRuntimeTsConfig,
   resolveNodeModuleFormat,
   runtimeJsPath,
@@ -138,7 +139,10 @@ function aliasCandidates(
   if (matchedTargets) {
     // Insert the captured path literally, including names containing $& or $$.
     return matchedTargets.map((target) =>
-      path.resolve(base, target.replace(/\*/g, () => matchedValue))
+      path.resolve(
+        base,
+        target.replace(/\*/g, () => matchedValue)
+      )
     );
   }
   return options.baseUrl && includeBaseUrl
@@ -155,6 +159,59 @@ function isRelativeSpecifier(spec: string): boolean {
   );
 }
 
+// Keep package imports intact. Resolving #name to a single emitted path here
+// would freeze a conditional import to the branch selected by the compiler.
+function packageImportSources(
+  literal: ts.StringLiteralLike,
+  source: string,
+  config: RuntimeTsConfig
+): Set<string> | undefined {
+  if (
+    !literal.text.startsWith('#') ||
+    config.options.resolvePackageJsonImports === false
+  )
+    return;
+  const mode = isRequireLiteral(literal)
+    ? ts.ModuleKind.CommonJS
+    : ts.ModuleKind.ESNext;
+  const files = new Set<string>();
+  let matched = false;
+  for (const customConditions of [
+    [],
+    ['node-addons'],
+    ['module-sync'],
+    ['node-addons', 'module-sync']
+  ]) {
+    const { resolvedModule } = ts.resolveModuleName(
+      literal.text,
+      source,
+      {
+        moduleResolution: ts.ModuleResolutionKind.NodeNext,
+        resolvePackageJsonImports: true,
+        // A types-only branch must never become executable code.
+        noDtsResolution: true,
+        customConditions
+      },
+      ts.sys,
+      undefined,
+      undefined,
+      mode
+    );
+    if (!resolvedModule) continue;
+    matched = true;
+    const file = resolvedModule.resolvedFileName;
+    if (
+      !resolvedModule.isExternalLibraryImport &&
+      SOURCE_EXT_RE.test(file) &&
+      !DECLARATION_RE.test(file) &&
+      !isFile(runtimeJsPath(file))
+    ) {
+      files.add(fs.realpathSync(file));
+    }
+  }
+  return matched ? files : undefined;
+}
+
 /** 只解析项目内模块；包与内建模块交给 Node/nft。 */
 function resolveLocal(
   spec: string,
@@ -166,33 +223,6 @@ function resolveLocal(
 ): string | null {
   if (spec.startsWith('node:') || (preferJavaScript && isBuiltin(spec))) {
     return null;
-  }
-  if (
-    spec.startsWith('#') &&
-    config.options.resolvePackageJsonImports !== false
-  ) {
-    // A package import can refer to the future .js file of a local .ts source.
-    // Leave JS and external targets intact for the runtime dependency tracer.
-    const { resolvedModule } = ts.resolveModuleName(
-      spec,
-      source,
-      {
-        moduleResolution: ts.ModuleResolutionKind.NodeNext,
-        resolvePackageJsonImports: true
-      },
-      ts.sys,
-      undefined,
-      undefined,
-      isRequire ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext
-    );
-    if (resolvedModule && !resolvedModule.isExternalLibraryImport) {
-      const file = resolvedModule.resolvedFileName;
-      if (SOURCE_EXT_RE.test(file) && !DECLARATION_RE.test(file)) {
-        if (preferJavaScript && isFile(runtimeJsPath(file))) return null;
-        return fs.realpathSync(file);
-      }
-    }
-    if (resolvedModule) return null;
   }
   const local = isRelativeSpecifier(spec) || path.isAbsolute(spec);
   const candidates = local
@@ -271,7 +301,11 @@ function staticSpecifiers(source: string, code: string): Set<string> {
 }
 
 /** 收集转译产物中的模块字符串：静态 import/export、import()、require()。 */
-function moduleLiterals(file: string, code: string): ts.StringLiteralLike[] {
+function moduleLiterals(
+  file: string,
+  code: string,
+  requireAliases?: Set<string>
+): ts.StringLiteralLike[] {
   const sf = ts.createSourceFile(
     file,
     code,
@@ -279,38 +313,17 @@ function moduleLiterals(file: string, code: string): ts.StringLiteralLike[] {
     true,
     ts.ScriptKind.JS
   );
-  // NodeNext lowers import = require to a createRequire binding, whose
-  // generated name may vary if a user declaration occupies it.
-  const factories = new Set<string>();
-  const loaders = new Set(['require']);
-  for (const statement of sf.statements) {
-    if (
-      ts.isImportDeclaration(statement) &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
-      ['node:module', 'module'].includes(statement.moduleSpecifier.text)
-    ) {
-      const names = statement.importClause?.namedBindings;
-      if (names && ts.isNamedImports(names)) {
-        for (const element of names.elements) {
-          if ((element.propertyName ?? element.name).text === 'createRequire')
-            factories.add(element.name.text);
-        }
-      }
-    }
-    if (ts.isVariableStatement(statement)) {
-      for (const { name, initializer } of statement.declarationList
-        .declarations) {
-        if (
-          ts.isIdentifier(name) &&
-          initializer &&
-          ts.isCallExpression(initializer) &&
-          ts.isIdentifier(initializer.expression) &&
-          factories.has(initializer.expression.text) &&
-          initializer.arguments[0]?.getText(sf) === 'import.meta.url'
-        )
-          loaders.add(name.text);
-      }
-    }
+  // Only match the top-level binding generated by the TypeScript compiler.
+  // A user-defined function parameter may shadow a createRequire binding.
+  function importEquals(node: ts.CallExpression) {
+    const decl = node.parent;
+    return (
+      requireAliases &&
+      ts.isVariableDeclaration(decl) &&
+      ts.isIdentifier(decl.name) &&
+      requireAliases.has(decl.name.text) &&
+      ts.isSourceFile(decl.parent.parent.parent)
+    );
   }
   const result: ts.StringLiteralLike[] = [];
   const visit = (node: ts.Node) => {
@@ -325,7 +338,8 @@ function moduleLiterals(file: string, code: string): ts.StringLiteralLike[] {
       node.arguments.length > 0 &&
       ts.isStringLiteralLike(node.arguments[0]) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && loaders.has(node.expression.text)))
+        (ts.isIdentifier(node.expression) &&
+          (node.expression.text === 'require' || importEquals(node))))
     ) {
       result.push(node.arguments[0]);
     }
@@ -372,6 +386,15 @@ export function selectFcJsEntriesForCompilation(
           // 仅通过有效配置识别额外的别名；纯 JS 仍按原有 Node 规则交付。
           config = emptyConfig;
         }
+      }
+      const imports = packageImportSources(
+        literal,
+        source,
+        config ?? emptyConfig
+      );
+      if (imports) {
+        targets.push(...imports);
+        continue;
       }
       const target = resolveLocal(
         spec,
@@ -510,6 +533,15 @@ export function compileRuntimeModules(
 
   const queue = options.entries.map((entry) => fs.realpathSync(entry));
   try {
+    const esm = collectEsmSources(
+      queue,
+      rootDir,
+      config,
+      (literal, source) =>
+        packageImportSources(literal, source, config) ?? [
+          resolveLocal(literal.text, source, rootDir, config)
+        ]
+    );
     // 镜像资源与包作用域，不拷贝依赖目录、源码、版本库或构建缓存。
     const mirrored = (file: string) =>
       !path
@@ -558,14 +590,15 @@ export function compileRuntimeModules(
       }
 
       const code = fs.readFileSync(source, 'utf8');
-      const format = resolveNodeModuleFormat(
-        source,
-        rootDir,
-        config.options,
-        code
-      );
+      const format = esm.has(source)
+        ? 'esm'
+        : resolveNodeModuleFormat(source, rootDir, config.options, code);
       if (isTs) compilerOptions ??= esbuildCompilerOptions(config);
-      let transformed: { code: string; warnings: Array<{ text: string }> };
+      let transformed: {
+        code: string;
+        warnings: Array<{ text: string }>;
+        requireAliases?: Set<string>;
+      };
       try {
         transformed = isTs
           ? (transpileNodeImportEquals(
@@ -603,8 +636,20 @@ export function compileRuntimeModules(
       const statics = staticSpecifiers(source, code);
       const preferJavaScript = !!options.preserveJavaScriptResolution && !isTs;
       const edits: Array<{ start: number; end: number; text: string }> = [];
-      for (const literal of moduleLiterals(output, transformed.code)) {
+      for (const literal of moduleLiterals(
+        output,
+        transformed.code,
+        transformed.requireAliases
+      )) {
         const spec = literal.text;
+        const imports = packageImportSources(literal, source, config);
+        if (imports) {
+          for (const file of imports) {
+            isolatedPath(file);
+            queue.push(file);
+          }
+          continue;
+        }
         const target = resolveLocal(
           spec,
           source,

@@ -83,8 +83,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    outputs:
-      commit: ${{ steps.merge.outputs.commit }}
+      actions: write
     steps:
       # Only the trusted workflow revision runs with write permissions.
       - uses: actions/checkout@v4
@@ -101,19 +100,11 @@ jobs:
           HEAD_SHA: ${{ needs.prepare.outputs.head }}
           PR: ${{ needs.prepare.outputs.pr }}
         run: node scripts/sp/update.mjs merge
-
-  dispatch:
-    needs: merge
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
       # A GITHUB_TOKEN merge does not start another push workflow.
       - name: Release the tested merge
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ needs.merge.outputs.commit }}
+          COMMIT: ${{ steps.merge.outputs.commit }}
         run: |
           url=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
             "repos/$GITHUB_REPOSITORY/actions/workflows/release-sp.yml/dispatches" \

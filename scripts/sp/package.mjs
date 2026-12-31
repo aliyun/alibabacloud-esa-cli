@@ -134,7 +134,7 @@ export async function verifyRelease(
   throw new Error(
     'Cannot verify esa-cli@' +
       version +
-      ' on sp after 5 minutes. Retry the read-only verify job.'
+      ' on sp after 5 minutes. Rerun the failed job to retry verification only.'
   );
 }
 
@@ -213,7 +213,7 @@ export async function submitRelease(
       throw new Error('npm publish failed: ' + code);
     }
     if (rejected.has(code)) throw new Error('npm publish failed: ' + code);
-    // A non-zero exit can follow an accepted PUT. Only the read-only job
+    // A non-zero exit can follow an accepted PUT. Only read-only verification
     // can confirm success by matching the manifest, digest and tag.
     log(
       'Upload outcome unknown. Verify the existing version without resubmitting.'
@@ -225,25 +225,62 @@ export async function submitRelease(
   );
 }
 
+// A re-run uses the same version. A successful submit step also covers an
+// ambiguous npm response, so never repeat it even if npm still looks stale.
+export function resumeFrom(jobs, env) {
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT);
+  if (
+    !env.ARCHIVE_STEP ||
+    !env.SUBMIT_STEP ||
+    !env.GITHUB_JOB ||
+    !(attempt > 1)
+  )
+    throw new Error('Missing sp retry inputs');
+  const previous = jobs.filter(
+    (job) => job.name === env.GITHUB_JOB && job.run_attempt < attempt
+  );
+  if (new Set(previous.map((job) => job.run_attempt)).size !== attempt - 1)
+    throw new Error('Missing previous sp release history');
+  const steps = previous.flatMap((job) => job.steps);
+  if (
+    steps.some(
+      (step) =>
+        step.name === env.SUBMIT_STEP &&
+        !['skipped', 'failure'].includes(step.conclusion)
+    )
+  )
+    return 'verify';
+  if (
+    steps.some(
+      (step) => step.name === env.ARCHIVE_STEP && step.conclusion === 'success'
+    )
+  )
+    return 'publish';
+  return 'pack';
+}
+
 const npm = (args) => execFileSync('npm', args, { stdio: 'inherit' });
 async function run(mode) {
   const env = process.env;
   const version = spVersion(env.GITHUB_RUN_ID);
-  if (mode === 'verify') {
-    const { ARCHIVE_INTEGRITY: integrity, GITHUB_SHA: commit } = env;
-    if (!integrity || !commit)
-      throw new Error('Missing sp verification inputs');
-    await verifyRelease({ version, integrity, commit });
-    appendFileSync(
-      env.GITHUB_STEP_SUMMARY,
-      'Published esa-cli@' +
-        version +
-        ' from ' +
-        commit +
-        ' with integrity ' +
-        integrity +
-        '\n'
+  if (mode === 'retry') {
+    const pages = JSON.parse(
+      execFileSync(
+        'gh',
+        [
+          'api',
+          '--paginate',
+          '--slurp',
+          `repos/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/jobs?filter=all&per_page=100`
+        ],
+        { encoding: 'utf8', timeout: 30_000 }
+      )
     );
+    const resume = resumeFrom(
+      pages.flatMap((page) => page.jobs),
+      env
+    );
+    appendFileSync(env.GITHUB_OUTPUT, 'resume=' + resume + '\n');
     return;
   }
   const name = 'esa-cli-' + version + '.tgz';
@@ -296,14 +333,29 @@ async function run(mode) {
     return;
   }
   if (
-    mode !== 'publish' ||
-    integrity !== env.ARCHIVE_INTEGRITY ||
+    (mode !== 'publish' && mode !== 'verify') ||
+    (mode === 'publish' && integrity !== env.ARCHIVE_INTEGRITY) ||
     !isDeepStrictEqual(
       JSON.parse(readFileSync('release-artifacts/esa-cli.lock.json', 'utf8')),
       record
     )
   )
     throw new Error('Unverified npm artifact');
+  if (mode === 'verify') {
+    const commit = env.GITHUB_SHA;
+    await verifyRelease({ version, integrity, commit });
+    appendFileSync(
+      env.GITHUB_STEP_SUMMARY,
+      'Published esa-cli@' +
+        version +
+        ' from ' +
+        commit +
+        ' with integrity ' +
+        integrity +
+        '\n'
+    );
+    return;
+  }
   await submitRelease(env, args, integrity);
 }
 

@@ -286,6 +286,223 @@ describe('offline build planning and project configuration', () => {
     }
   });
 
+  it.each([
+    {
+      framework: 'nuxtjs',
+      dependencies: { nuxt: '^3.14.0' },
+      build: 'nuxt generate',
+      command: 'nuxt build',
+      server: true
+    },
+    {
+      framework: 'nuxtjs',
+      dependencies: { nuxt: '^4.0.0' },
+      build: 'nuxt build',
+      command: 'npm run generate',
+      server: false,
+      assets: '.output/public'
+    },
+    {
+      framework: 'nuxtjs',
+      dependencies: { nuxt: '2.18.0' },
+      build: 'nuxt build',
+      config: ['nuxt.config.js', "export default { target: 'static' }"],
+      server: false,
+      assets: 'dist'
+    },
+    {
+      framework: 'nuxtjs',
+      dependencies: { nuxt: '^3.14.0' },
+      build: 'nuxt build',
+      config: [
+        'nuxt.config.ts',
+        "export default { nitro: { preset: 'static' } }"
+      ],
+      server: false,
+      assets: '.output/public'
+    },
+    {
+      framework: 'nuxtjs',
+      dependencies: { nuxt: '^3.14.0' },
+      build: 'nuxt build',
+      config: ['nuxt.config.ts', 'export default { ssr: false }'],
+      server: true
+    },
+    {
+      framework: 'vike',
+      dependencies: { vike: '^0.4.271' },
+      build: 'vike build',
+      server: true
+    },
+    {
+      framework: 'vite',
+      dependencies: { vite: '^6.0.0' },
+      build: 'vite build',
+      config: ['src/entry-server.ts', ''],
+      server: false,
+      assets: 'dist'
+    }
+  ])(
+    'uses checker routing for $framework with $command ($config)',
+    async ({
+      framework,
+      dependencies,
+      build,
+      command,
+      config,
+      server,
+      assets
+    }) => {
+      mkdirSync(join(projectDir, 'src'));
+      if (config) writeFileSync(join(projectDir, config[0]), config[1]);
+      writeFileSync(
+        join(projectDir, 'package.json'),
+        JSON.stringify({
+          dependencies,
+          scripts: { build, generate: 'nuxt generate' }
+        })
+      );
+      for (const preset of [undefined, framework]) {
+        writeFileSync(
+          join(projectDir, 'input.json'),
+          JSON.stringify({
+            ...request,
+            console: {
+              framework: preset,
+              buildCommand: command || 'npm run build'
+            },
+            capabilities: { efc: true }
+          })
+        );
+        const result = await cli('build', '--plan', '--request', 'input.json');
+        expect(result.exitCode, result.stderr).toBe(0);
+        const plan = JSON.parse(result.stdout);
+        expect(plan.framework).toBe(framework);
+        expect(plan.renderMode).toBe(server ? 'server' : 'static');
+        expect(Boolean(plan.tools.pcg)).toBe(server);
+        if (assets) expect(plan.assetsDirectory).toBe(assets);
+        expect(existsSync(join(projectDir, 'node_modules'))).toBe(false);
+      }
+    }
+  );
+
+  it('plans standalone handlers alongside generated Nuxt assets without PCG or executing project config', async () => {
+    mkdirSync(join(projectDir, 'api'));
+    writeFileSync(
+      join(projectDir, 'api/hello.js'),
+      'module.exports = () => "hello";'
+    );
+    writeFileSync(
+      join(projectDir, 'nuxt.config.js'),
+      'throw new Error("must not execute configuration");'
+    );
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      JSON.stringify({
+        dependencies: { nuxt: '^3.14.0' },
+        scripts: { generate: 'nuxt generate' }
+      })
+    );
+    writeFileSync(
+      join(projectDir, 'esa.jsonc'),
+      JSON.stringify({ buildCommand: 'npm run generate', installCommand: '' })
+    );
+    writeFileSync(
+      join(projectDir, 'input.json'),
+      JSON.stringify({
+        ...request,
+        console: { buildCommand: 'nuxt build' },
+        capabilities: { efc: true }
+      })
+    );
+    const result = await cli('build', '--plan', '--request', 'input.json');
+    expect(result.exitCode, result.stderr).toBe(0);
+    const plan = JSON.parse(result.stdout);
+    expect(plan.tasks).toContain('handlers');
+    expect(plan.tools.pcg).toBeUndefined();
+    expect(plan.requiresEfc).toBe(true);
+    expect(plan.assetsDirectory).toBe('.output/public');
+    expect(plan.build.source).toBe('config');
+  });
+
+  it('keeps the initial static Nuxt detection when only an install command runs', async () => {
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      JSON.stringify({
+        dependencies: { nuxt: '^3.14.0' },
+        scripts: { build: 'nuxt generate' }
+      })
+    );
+    writeFileSync(
+      join(projectDir, 'install.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "fs.writeFileSync('package.json', JSON.stringify({ dependencies: { express: '4.18.2' } }));",
+        "fs.writeFileSync('server.js', 'module.exports = () => {};');",
+        "fs.mkdirSync('public');",
+        "fs.writeFileSync('public/index.html', 'installed');"
+      ].join('\n')
+    );
+    writeFileSync(
+      join(projectDir, 'input.json'),
+      JSON.stringify({
+        ...request,
+        console: {
+          installCommand: 'node install.cjs',
+          assetsDirectory: 'public'
+        },
+        capabilities: { efc: true }
+      })
+    );
+    const result = await cli('build', '--request', 'input.json');
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+    expect(zip.readAsText('assets/index.html')).toBe('installed');
+    expect(zip.getEntry('fc/code.zip')).toBeNull();
+  });
+
+  it('keeps the generated site and a standalone API handler in the same archive', async () => {
+    mkdirSync(join(projectDir, 'api'));
+    writeFileSync(
+      join(projectDir, 'api/hello.js'),
+      'module.exports = () => "ok";'
+    );
+    writeFileSync(
+      join(projectDir, 'nuxt.config.js'),
+      "export default { nitro: { preset: 'static' } };"
+    );
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      JSON.stringify({ dependencies: { nuxt: '3.14.0' } })
+    );
+    writeFileSync(
+      join(projectDir, 'build.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "fs.mkdirSync('.output/public', {recursive: true});",
+        "fs.writeFileSync('.output/public/index.html', 'static', {flag: 'wx'});"
+      ].join('\n')
+    );
+    writeFileSync(
+      join(projectDir, 'input.json'),
+      JSON.stringify({
+        ...request,
+        console: { buildCommand: 'node build.cjs' },
+        capabilities: { efc: true }
+      })
+    );
+    const result = await cli('build', '--request', 'input.json');
+    expect(result.exitCode, result.stderr).toBe(0);
+    const zip = new AdmZip(join(projectDir, '.esa/build/index.zip'));
+    expect(zip.readAsText('assets/index.html')).toBe('static');
+    const functions = new AdmZip(zip.readFile('fc/code.zip')!);
+    expect(
+      functions
+        .getEntries()
+        .some(({ entryName }) => entryName.endsWith('hello.js'))
+    ).toBe(true);
+  });
+
   it('plans the legacy SSR fallback and skips PCG for a Nuxt generate command', async () => {
     writeFileSync(
       join(projectDir, 'tools.json'),

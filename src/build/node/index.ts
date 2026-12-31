@@ -1,9 +1,12 @@
 import { promises as fs } from 'node:fs';
 
-import { ProjectDetector } from '@alicloud-esa/framework-checker';
+import {
+  frameworkDefinitions,
+  ProjectDetector
+} from '@alicloud-esa/framework-checker';
 
 import type { BackendContext } from '../backend.js';
-import { metaFrameworks, scanApi } from '../detect.js';
+import { scanApi } from '../detect.js';
 
 function shouldRecheck(ctx: BackendContext): boolean {
   const { plan } = ctx;
@@ -11,6 +14,11 @@ function shouldRecheck(ctx: BackendContext): boolean {
     ctx.contentKind === 'source' &&
     plan.frameworkMode === 'legacy' &&
     !plan.legacyEfcFallback &&
+    // An install-only static meta-framework has no build task. Its initial
+    // detection still takes precedence over files produced by installation.
+    !frameworkDefinitions.some(
+      (fw) => fw.isMetaFramework && plan.frameworks.includes(fw.slug)
+    ) &&
     plan.allowStandaloneHandlers &&
     plan.needsApplicationBuild &&
     ((!!plan.build.command && plan.build.source !== 'default') ||
@@ -29,7 +37,7 @@ export async function packageNode(ctx: BackendContext): Promise<boolean> {
     plan.prebuilt ||
     plan.frameworkMode === 'unsupported' ||
     plan.language ||
-    plan.tasks.includes('meta')
+    (plan.tasks.includes('meta') && plan.renderMode !== 'static')
   )
     return false;
 
@@ -43,11 +51,7 @@ export async function packageNode(ctx: BackendContext): Promise<boolean> {
   if (!backend && shouldRecheck(ctx)) {
     const detection = new ProjectDetector(root).detectAll();
     const detected = detection.frameworks;
-    const hasMeta = detected.some(
-      (f) =>
-        metaFrameworks.has(f.slug) ||
-        (f.slug === 'vite' && f.runtime === 'server')
-    );
+    const hasMeta = detected.some((f) => f.isMetaFramework);
     if (!hasMeta) {
       frameworks = detected.map((f) => f.slug);
       const { SUPPORTED_FRAMEWORK_SLUGS } =

@@ -98,7 +98,7 @@ async function collectAssets(
   const inOutput = (file: string) =>
     within(output, file) ||
     (options.workspaceOutput && within(options.workspaceOutput, file));
-  // PCG, Builder and Nuxt already selected the files for their public directories.
+  // PCG and Builder already selected the files for their public directories.
   const excludeName = (name: string) =>
     sourceKind === 'project' && privateName(name);
   const excludedPath = (file: string) =>

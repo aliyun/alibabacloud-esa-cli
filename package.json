@@ -85,10 +85,10 @@
     "vitest": "^3.2.6"
   },
   "dependencies": {
+    "@alicloud-esa/framework-checker": "0.0.3-beta.0",
     "@alicloud/esa20240910": "2.29.0",
     "@alicloud/openapi-client": "^0.4.7",
     "@alicloud/tea-util": "^1.4.9",
-    "@alicloud-esa/framework-checker": "0.0.1",
     "@babel/generator": "^7.26.3",
     "@babel/parser": "^7.24.4",
     "@babel/traverse": "^7.24.1",

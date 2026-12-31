@@ -17,6 +17,7 @@ export interface BackendContext {
   releasePcg?: () => Promise<void>;
   requestMode?: boolean;
   root: string;
+  repoRoot: string;
   workDir: string;
   fcDir: string;
   contentKind: NonNullable<PlanInput['contentKind']>;
@@ -30,6 +31,12 @@ export interface BackendContext {
 
 export interface BackendResult {
   hasBackend: boolean;
+  languageSummary?: {
+    language: 'go' | 'python';
+    languageMode: 'framework' | 'functions';
+    languageVersion?: string;
+    languageVersionSource?: string;
+  };
   assetsDirectory?: string;
   generatedAssetsDir?: string;
   isrCacheDir?: string;
@@ -56,7 +63,7 @@ const runtimes = {
 export function nodeRuntime(
   config: BackendContext['config'],
   requestedNode?: string
-) {
+): keyof typeof runtimes {
   const { runtime } = regionConfig(config);
   if (runtime === undefined) {
     if (requestedNode === '22.x') return 'nodejs22';
@@ -64,8 +71,8 @@ export function nodeRuntime(
     return 'nodejs26';
   }
   const value = typeof runtime === 'string' ? runtime.trim() : '';
-  for (const [key, version] of Object.entries(runtimes)) {
-    if (key === value || version === value) return key;
+  for (const key of Object.keys(runtimes) as (keyof typeof runtimes)[]) {
+    if (key === value || runtimes[key] === value) return key;
   }
   throw new Error(
     'EFC only supports Node.js 22, 24, and 26 LTS. Set regionFunction.runtime to nodejs22, nodejs24, or nodejs26.'

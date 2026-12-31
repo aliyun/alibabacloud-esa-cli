@@ -5,7 +5,6 @@ import semver from 'semver';
 
 import {
   analyzeProject,
-  isNuxtStaticBuild,
   languageFrameworks,
   type ProjectAnalysis
 } from './detect.js';
@@ -167,7 +166,10 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
     control.framework
   );
   const requested = framework.trim();
-  const project = analyzeProject(input.projectRoot, requested);
+  const explicitBuild =
+    setting(cli.buildCommand) ??
+    (setting(config.buildCommand) || setting(control.buildCommand));
+  const project = analyzeProject(input.projectRoot, requested, explicitBuild);
   const { frameworks, hasPackageJson, scripts, packageManager: pm } = project;
   // An explicit ER path is looked up literally, including a whitespace-only name.
   const [erEntry, erEntrySource] = text(
@@ -312,11 +314,7 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
     ? command(pm.name + ' run build', 'default', 'script', 'build')
     : command();
   const fallbackMeta =
-    legacy &&
-    !build.command &&
-    !skipBuild &&
-    meta?.runtime === 'server' &&
-    !(meta.slug === 'nuxtjs' && isNuxtStaticBuild(script.command, scripts));
+    legacy && !build.command && !skipBuild && meta?.runtime === 'server';
   const fallback =
     fallbackMeta ||
     (legacy &&
@@ -326,7 +324,7 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
     !prebuilt &&
     !language &&
     mode !== 'unsupported' &&
-    !meta &&
+    (!meta || meta.runtime === 'static') &&
     !hasBackend &&
     (!legacy || canBuild);
   const tasks: BuildPlan['tasks'] = [];
@@ -436,15 +434,12 @@ export function resolveBuildPlan(input: PlanInput): BuildPlan {
         'regionFunction.entry requires EFC deployment permission.'
       );
   }
-  const staticNuxt =
-    meta?.slug === 'nuxtjs' &&
-    isNuxtStaticBuild(build.command || script.command, scripts);
   const requiresEfc = !!(
     backend ||
     language ||
     (allowStandaloneHandlers && project.api.handlers) ||
     configuredEntry !== undefined ||
-    (tasks.includes('meta') && meta?.runtime === 'server' && !staticNuxt)
+    (tasks.includes('meta') && meta?.runtime === 'server')
   );
   const allowed = input.capabilities?.efc;
   if (allowed === false && requiresEfc) {

@@ -1,6 +1,7 @@
 import {
   constants,
   lstatSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync
@@ -50,6 +51,51 @@ function gitRoot(source: string) {
         ? { root: dir, metadata: git.isDirectory() }
         : undefined;
     if (dir === path.dirname(dir)) return;
+  }
+}
+
+// Go loads every module listed by the nearest go.work, even for a build
+// that does not import the other modules. Go itself is installed later.
+function* goWorkModules(project: string, boundary: string) {
+  for (let dir = project; ; dir = path.dirname(dir)) {
+    const file = path.join(dir, 'go.work');
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) {
+      if (dir === boundary) return;
+      continue;
+    }
+    if (!stat.isFile()) return;
+    let block = false;
+    for (const raw of readFileSync(file, 'utf8').split('\n')) {
+      const line = raw.trim();
+      if (/^use\s*\(\s*(?:\/\/.*)?$/.test(line)) {
+        block = true;
+        continue;
+      }
+      if (line.startsWith(')')) block = false;
+      if (!block && !/^use\s/.test(line)) continue;
+      const value = block ? line : line.slice(3).trim();
+      if (!value || value.startsWith('//')) continue;
+      const token = /^("(?:[^"\\]|\\.)*"|[^\s"'\x60()]+?)\s*(?:\/\/.*)?$/.exec(
+        value
+      )?.[1];
+      if (!token) continue;
+      const name: string = token.startsWith('"') ? JSON.parse(token) : token;
+      const module = path.resolve(dir, name);
+      const manifest = path.join(module, 'go.mod');
+      if (
+        path.win32.isAbsolute(name) ||
+        !within(boundary, module) ||
+        (lstatSync(module, { throwIfNoEntry: false }) &&
+          realpathSync(module) !== module)
+      )
+        throw new Error(
+          'go.work use must point to a directory inside the repository.'
+        );
+      if (lstatSync(manifest, { throwIfNoEntry: false })?.isFile())
+        yield module;
+    }
+    return;
   }
 }
 
@@ -108,6 +154,60 @@ async function copySource(
   // Preserve relative paths for generated and pre-existing shared assets.
   // Copy only the selected workspace and assets, not unrelated sibling projects.
   const selected = [source];
+  const goModules: string[] = [];
+  // The builder resolves version files upwards. Preserve its search boundary
+  // and Python manifest stops without copying unrelated workspaces.
+  if (plan.language && within(boundary, source)) {
+    const names = [
+      '.python-version',
+      'pyproject.toml',
+      'Pipfile.lock',
+      'Pipfile',
+      'requirements.frozen.txt',
+      'requirements-frozen.txt',
+      'requirements.txt',
+      'requirements.in',
+      'requirements/prod.txt',
+      'go.mod',
+      'go.work'
+    ];
+    for (let dir = source; dir !== boundary;) {
+      dir = path.dirname(dir);
+      for (const name of names) {
+        const file = path.join(dir, name);
+        if (
+          lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
+          realpathSync(file) === file
+        )
+          selected.push(file);
+      }
+    }
+    const framework = plan.language.framework;
+    if (
+      (!process.env.GOWORK || process.env.GOWORK === 'auto') &&
+      (framework === 'go' ||
+        (framework === undefined && plan.frameworks.includes('go')))
+    ) {
+      for (const dir of goWorkModules(input.projectRoot, boundary)) {
+        if (within(source, dir)) continue;
+        if (within(dir, source)) {
+          // A root module must not turn a nested build into a full checkout.
+          for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (
+              entry.isFile() &&
+              (entry.name === 'go.sum' ||
+                (/^[^._].*\.go$/.test(entry.name) &&
+                  !entry.name.endsWith('_test.go')))
+            )
+              selected.push(path.join(dir, entry.name));
+          }
+        } else {
+          goModules.push(dir);
+        }
+      }
+      selected.push(...goModules);
+    }
+  }
   // Local CLI entries may live outside the workspace copied for PCG or EFC.
   // Resolve those against the original checkout, never relative to a temp dir.
   const entry = plan.erEntry && path.resolve(input.projectRoot, plan.erEntry);
@@ -156,6 +256,15 @@ async function copySource(
           return false;
         const stat = lstatSync(file);
         if (inputs.includes(file, stat)) return false;
+        if (
+          goModules.length &&
+          stat.isDirectory() &&
+          !selected.some((dir) => within(file, dir)) &&
+          goModules.some((dir) => within(dir, file)) &&
+          (name === 'node_modules' ||
+            lstatSync(path.join(file, 'go.mod'), { throwIfNoEntry: false }))
+        )
+          return false;
         if (stat.isSymbolicLink()) {
           const target = readlinkSync(file);
           const resolved = path.resolve(path.dirname(file), target);
@@ -265,6 +374,9 @@ export async function createWorkspace(
     const ctx: BackendContext = {
       log: input.requestMode ? (message) => console.log(message) : () => {},
       root,
+      // Upload assets are scoped to the project, but the builder still
+      // searches the checkout for version files, as in TestStep.
+      repoRoot: input.requestMode ? realpathSync(process.cwd()) : assetBoundary,
       tools,
       workDir,
       fcDir,

@@ -19,6 +19,7 @@ import {
   checkExisting,
   submitRelease,
   verifyRelease,
+  resumeFrom,
   canPublish
 } from './package.mjs';
 
@@ -243,6 +244,38 @@ test('stop verification after five minutes and retry verification alone', async 
   assert.equal(f.io.now(), 300000);
   await f.verify();
   assert.equal(f.uploads.length, 0);
+});
+
+test('resume the same run at the first unfinished release step', () => {
+  const retry = (jobs, attempt) =>
+    resumeFrom(jobs, {
+      GITHUB_JOB: 'publish',
+      GITHUB_RUN_ATTEMPT: String(attempt),
+      ARCHIVE_STEP: 'archive',
+      SUBMIT_STEP: 'submit'
+    });
+  const job = (run_attempt, saved, submitted) => ({
+    name: 'publish',
+    run_attempt,
+    steps: [
+      { name: 'archive', conclusion: saved },
+      { name: 'submit', conclusion: submitted }
+    ]
+  });
+  const skipped = job(2, 'skipped', 'skipped');
+  for (const status of ['success', 'cancelled', 'timed_out', null]) {
+    const first = job(1, 'success', status);
+    assert.equal(retry([first], 2), 'verify');
+    assert.equal(retry([skipped, first], 3), 'verify');
+  }
+  for (const status of ['failure', 'skipped']) {
+    const first = job(1, 'success', status);
+    assert.equal(retry([first, skipped], 2), 'publish');
+    assert.equal(retry([first, skipped], 3), 'publish');
+  }
+  assert.equal(retry([job(1, 'failure', 'skipped')], 2), 'pack');
+  assert.throws(() => retry([skipped], 3), /history/);
+  assert.throws(() => retry([], 2), /history/);
 });
 
 test('retry transient registry failures before and after submission', async () => {
